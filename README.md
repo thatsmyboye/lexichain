@@ -51,7 +51,7 @@ Special tiles have an **expiry counter** (top-left) — they disappear after tha
 | **Endless** | Stone tiles get denser and stay longer as difficulty escalates. |
 | **Zen** | Relaxed play with undo support. Scoring is halved. |
 | **Blitz** | Race mode with an escalating multiplier. |
-| **Survival** | Wave-based mode with boss challenges, combo rewards, and power-ups. |
+| **Survival** | Waves of challenges, each with a word limit or a clock. Fail a wave and you lose a life. A boss every fifth wave, a shop after each boss. |
 | **Puzzle** | Curated boards with specific constraints to solve. |
 | **Chaos** | High volatility — anything goes. |
 
@@ -111,6 +111,34 @@ The web side of that integration is `src/lib/nativeApp.ts`; it does nothing in a
 - **Multipliers** (Multiplier tiles and mode multipliers) apply on top.
 - **Chain tiles** add +10 per extra path tile (beyond 4) per Chain tile in the word.
 - **Tax tiles** apply a 0.7× penalty per tile.
+
+## Medals
+
+Bronze, Silver, Gold and Platinum are score targets. Each mode has its own, in `src/lib/medalTargets.ts`:
+
+| Mode | Bronze | Silver | Gold | Platinum |
+|------|-------:|-------:|-----:|---------:|
+| Daily, Daily 5×5 | 1,500 | 2,500 | 4,000 | 6,000 |
+| Chaos (15 moves) | 1,800 | 3,000 | 4,800 | 7,200 |
+| Time Attack | 1,500 | 4,000 | 7,000 | 12,000 |
+| Classic | 3,000 | 6,000 | 10,000 | 16,000 |
+
+Zen, Survival, Endless and Puzzle award no medals; their HUD shows the personal best instead. Zen is the no-pressure mode, Survival is measured in waves, and Endless and Puzzle have their own goals.
+
+The Daily's targets are the reference. The others were set by playing each mode with the same three test players (short words, mid-length words, longest words) and scaling so the same standard of play earns the same medal. Classic has no fixed end, so its medals mark how far a session has gone.
+
+## Survival
+
+Each wave sets a challenge: for example "find 4 words of 5+ letters", "earn 1,200 points", or "find 3 words in 45 seconds". The rules live in `src/lib/survivalMode.ts` (definitions) and `src/lib/survivalModeLogic.ts` (wave planning and validation).
+
+- **Word limit or clock.** A wave allows a few more words than it asks for (two spare early on, one from wave 5, none from wave 12), or runs on a timer. Run out before the challenge is done and the wave is failed.
+- **Failing a wave costs a life.** A Shield or Life Link takes the hit first. The same wave then starts over on a fresh board with a different challenge. The run ends when the last life is lost.
+- **Challenges fit the board.** A challenge is only offered when the board holds clearly more qualifying words than it asks for. If nothing fits, a fresh board is dealt. A board that runs out of words is replaced at no cost.
+- **Harder as you go.** Wave 1 is a warm-up that cannot be failed. Challenges that need long or particular words join from wave 4, and score and time targets rise with the wave number.
+- **Bosses** come every fifth wave, and the **shop** opens after each one. Shop prices rise steeply with the wave: an extra life costs 7,500 points at the first shop and 37,500 by wave 21.
+- **Choice events** can come up between waves from wave 3. Their point amounts follow the shop's price scale, and an event can never take the last life.
+- **"No mistakes" waves.** A wrong word wipes the progress made and uses up a word.
+- **Lives come back slowly.** Beating a boss, three perfect waves in a row, and a 10-word combo each give a life fragment; three fragments make a life. A 15-word combo gives a whole life.
 
 ## Progression
 
