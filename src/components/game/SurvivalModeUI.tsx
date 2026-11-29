@@ -31,6 +31,7 @@ import lifeEmpty from '@/assets/survival/vital-life-empty.svg';
 import shieldIcon from '@/assets/survival/vital-shield.svg';
 import lifeFragment from '@/assets/survival/vital-life-fragment.svg';
 import { Progress } from '@/components/ui/progress';
+import { cn } from '@/lib/utils';
 import {
   Heart,
   Zap,
@@ -89,9 +90,20 @@ interface WaveChallengeDisplayProps {
   challenge: WaveChallenge;
   progress: number;
   timeRemaining?: number;
+  /** Words that may still be played this wave; omitted when there is no limit. */
+  wordsLeft?: number;
 }
 
-export function WaveChallengeDisplay({ challenge, progress, timeRemaining }: WaveChallengeDisplayProps) {
+/** "3 words left", turning red on the last one. */
+function WordsLeft({ count }: { count: number }) {
+  return (
+    <div className={cn("text-xs font-semibold tabular-nums", count <= 1 ? "text-[hsl(var(--bad))]" : "text-foreground/80")}>
+      {count} word{count === 1 ? "" : "s"} left
+    </div>
+  );
+}
+
+export function WaveChallengeDisplay({ challenge, progress, timeRemaining, wordsLeft }: WaveChallengeDisplayProps) {
   const target = challenge.target || 5;
   const progressPercent = challenge.type === 'score_target'
     ? Math.min(100, (progress / target) * 100)
@@ -116,10 +128,13 @@ export function WaveChallengeDisplay({ challenge, progress, timeRemaining }: Wav
 
       <div className="space-y-1">
         <Progress value={progressPercent} className="h-2" />
-        <div className="text-xs text-muted-foreground">
-          {challenge.type === 'score_target'
-            ? `${progress}/${target} points`
-            : `${progress}/${target} complete`}
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-xs text-muted-foreground">
+            {challenge.type === 'score_target'
+              ? `${progress.toLocaleString()}/${target.toLocaleString()} points`
+              : `${progress}/${target} complete`}
+          </div>
+          {wordsLeft !== undefined && <WordsLeft count={wordsLeft} />}
         </div>
       </div>
     </div>
@@ -134,9 +149,11 @@ interface BossWaveDisplayProps {
   boss: BossWave;
   progress: number;
   timeRemaining?: number;
+  /** Words that may still be played this wave; omitted when there is no limit. */
+  wordsLeft?: number;
 }
 
-export function BossWaveDisplay({ boss, progress, timeRemaining }: BossWaveDisplayProps) {
+export function BossWaveDisplay({ boss, progress, timeRemaining, wordsLeft }: BossWaveDisplayProps) {
   return (
     <div className="p-4 bg-gradient-to-r from-orange-500/20 to-red-500/20 rounded-lg border-2 border-orange-500/50 animate-pulse">
       <div className="flex items-center justify-between mb-3">
@@ -167,6 +184,16 @@ export function BossWaveDisplay({ boss, progress, timeRemaining }: BossWaveDispl
       {(boss.type === 'multi_word' || boss.type === 'time_trial' || boss.type === 'stone_gauntlet' || boss.type === 'letter_lockout' || boss.type === 'perfect_wave') && (
         <div className="mt-2 text-sm text-orange-400 font-medium">
           Progress: {progress}/{boss.requirement}
+        </div>
+      )}
+      {boss.type === 'point_threshold' && (
+        <div className="mt-2 text-sm text-orange-400 font-medium tabular-nums">
+          Progress: {progress.toLocaleString()}/{boss.requirement.toLocaleString()} points
+        </div>
+      )}
+      {wordsLeft !== undefined && (
+        <div className="mt-2">
+          <WordsLeft count={wordsLeft} />
         </div>
       )}
     </div>
@@ -293,7 +320,7 @@ export function ShopModal({ items, currentScore, currentLives, onPurchase, onClo
                         item.rarity === 'rare' ? 'text-blue-500' :
                         'text-green-500'
                       }`}>
-                        {item.costType === 'points' ? <ShopCoinIcon /> : <ShopLifeIcon />} {item.cost}
+                        {item.costType === 'points' ? <ShopCoinIcon /> : <ShopLifeIcon />} {item.cost.toLocaleString()}
                       </div>
                       {!item.available && (
                         <span className="text-xs text-red-500">Not enough {item.costType}</span>

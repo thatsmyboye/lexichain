@@ -48,7 +48,8 @@
 
 - **Rarity**: 5%
 - **Effect**: **Pulls vowels toward it.** When a Magnet tile spawns, the letters on its 4 orthogonal neighbors are each replaced with a random vowel (A, E, I, O, U) if they aren't vowels already. Non-special tiles only — it won't overwrite other special tiles. This is a one-time effect on spawn.
-- **Expiry**: 3–4 turns (but the effect is instant; the tile itself remains as a normal passable tile with no ongoing effect beyond marking the area)
+- **When played**: one of the vowels it pulled in turns into a Wild tile that lasts 3 turns. The tile must still be a plain, unfrozen vowel; if the Magnet pulled nothing in, any plain vowel beside it qualifies. If there is none, no Wild appears. (Added in 1.1.)
+- **Expiry**: 3–4 turns. The pull is instant; after that the tile is a normal passable tile until it is played or expires.
 - **Strategic value**: Mixed — creates vowel clusters which can be helpful for forming words, but too many vowels in one area can also make consonant-heavy words harder. Distinct from XFactor because it's targeted (vowels only) and affects orthogonal rather than diagonal neighbors.
 - **Visual**: Red/silver horseshoe-magnet gradient. Neighbors briefly animate inward on spawn.
 

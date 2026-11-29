@@ -27,6 +27,10 @@ import {
   countConsonants,
   hasRepeatedLetters,
   isCornerPosition,
+  WAVE_CHALLENGES,
+  BOSS_TYPES,
+  WaveChallengeType,
+  BossType,
   POWER_UPS,
   PowerUpType,
   PowerUpRarity,
@@ -314,6 +318,192 @@ export function validateBossWave(
 }
 
 // ============================================================================
+// WAVE PLANNING
+//
+// A wave is a challenge (or a boss) plus the pressure that makes it possible
+// to fail: a limit on how many words may be played, or a clock. Failing a
+// wave costs a life. So that a failure is always the player's to avoid, a
+// challenge is only offered when the board in front of the player holds
+// clearly more qualifying words than the challenge asks for.
+// ============================================================================
+
+/** A word the player could play on the current board, with the path that spells it. */
+export interface WaveCandidate {
+  word: string;
+  path: { row: number; col: number }[];
+}
+
+export type WaveFailReason = 'words' | 'time';
+
+/** Spare words on top of what a wave asks for. Shrinks as waves go on. */
+export function waveSlack(wave: number): number {
+  if (wave < 5) return 2;
+  if (wave < 12) return 1;
+  return 0;
+}
+
+/**
+ * How many words may be played in a challenge wave, or null for no limit.
+ * Timed waves are limited by their clock instead, and wave 1's plain word
+ * count is a warm-up that cannot be failed.
+ */
+export function challengeWordLimit(challenge: WaveChallenge, wave: number): number | null {
+  switch (challenge.type) {
+    case 'word_count':
+    case 'speed_round':
+      return null;
+    case 'score_target':
+      return 4;
+    case 'perfect_round':
+      return (challenge.target ?? 4) + 2;
+    default:
+      return (challenge.target ?? 4) + waveSlack(wave);
+  }
+}
+
+/** How many words may be played in a boss wave, or null for no limit (timed). */
+export function bossWordLimit(boss: BossWave, wave: number): number | null {
+  switch (boss.type) {
+    case 'time_trial':
+      return null;
+    case 'word_length':
+    case 'mega_word':
+      return wave < 10 ? 3 : 2;
+    case 'point_threshold':
+      return 5;
+    case 'perfect_wave':
+      return boss.requirement + 2;
+    default:
+      return boss.requirement + waveSlack(wave);
+  }
+}
+
+/** Challenges where a wrong word wipes the progress made so far. */
+export function isPerfectChallenge(challenge: WaveChallenge | null, boss: BossWave | null): boolean {
+  return challenge?.type === 'perfect_round' || boss?.type === 'perfect_wave';
+}
+
+function countQualifying(candidates: WaveCandidate[], test: (c: WaveCandidate) => boolean): number {
+  let n = 0;
+  for (const c of candidates) if (test(c)) n++;
+  return n;
+}
+
+/** Whether the board holds comfortably more qualifying words than the challenge needs. */
+export function challengeFitsBoard(challenge: WaveChallenge, candidates: WaveCandidate[], wave: number): boolean {
+  const target = challenge.target ?? 4;
+  switch (challenge.type) {
+    case 'word_count':
+    case 'perfect_round':
+      return candidates.length >= target + 4;
+    case 'speed_round':
+      return candidates.length >= target + 6;
+    case 'score_target':
+      return candidates.length >= (challengeWordLimit(challenge, wave) ?? 4) + 4;
+    default:
+      return countQualifying(candidates, c => validateWaveChallenge(challenge, c.word, c.path, 0, 0).valid) >= target + 3;
+  }
+}
+
+/** Whether the board holds comfortably more qualifying words than the boss needs. */
+export function bossFitsBoard(boss: BossWave, candidates: WaveCandidate[]): boolean {
+  switch (boss.type) {
+    case 'word_length':
+    case 'mega_word':
+      return countQualifying(candidates, c => c.word.length >= boss.requirement) >= 2;
+    case 'multi_word':
+      return countQualifying(candidates, c => c.word.length >= (boss.minLength ?? 6)) >= boss.requirement + 3;
+    case 'letter_lockout': {
+      const banned = boss.bannedLetters ?? [];
+      return banned.length > 0 &&
+        countQualifying(candidates, c => !banned.some(l => c.word.toUpperCase().includes(l))) >= boss.requirement + 4;
+    }
+    case 'time_trial':
+      return candidates.length >= boss.requirement + 6;
+    case 'stone_gauntlet':
+      // Stones are placed when the boss starts; the game checks the board again then.
+      return candidates.length >= 14;
+    default:
+      return candidates.length >= 9;
+  }
+}
+
+function shuffled<T>(items: T[], rng: () => number): T[] {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+// Which challenge types can come up, by how far the run has got. Early waves
+// stick to challenges any word can help with; the ones that need long or
+// particular words join later.
+const EASY_CHALLENGES: WaveChallengeType[] = ['score_target', 'no_repeat_letters', 'speed_round', 'perfect_round'];
+const MEDIUM_CHALLENGES: WaveChallengeType[] = ['min_length', 'corner_to_corner', 'consonant_chain', 'vowel_hunt'];
+const HARD_CHALLENGES: WaveChallengeType[] = ['long_path'];
+
+export function challengePoolFor(wave: number): WaveChallengeType[] {
+  if (wave <= 1) return ['word_count'];
+  if (wave < 4) return EASY_CHALLENGES;
+  if (wave < 9) return [...EASY_CHALLENGES, ...MEDIUM_CHALLENGES];
+  return [...EASY_CHALLENGES, ...MEDIUM_CHALLENGES, ...HARD_CHALLENGES];
+}
+
+/**
+ * A challenge for this wave that the board can support, or null when none of
+ * the wave's challenge types fits (the caller then deals a fresh board).
+ * `exclude` skips a type, so a failed wave is not followed by the same one.
+ */
+export function pickWaveChallenge(
+  wave: number,
+  candidates: WaveCandidate[],
+  rng: () => number = Math.random,
+  exclude: WaveChallengeType | null = null
+): WaveChallenge | null {
+  const pool = challengePoolFor(wave);
+  const types = shuffled(pool.length > 1 ? pool.filter(t => t !== exclude) : pool, rng);
+  for (const type of types) {
+    const challenge = WAVE_CHALLENGES[type](wave);
+    if (challengeFitsBoard(challenge, candidates, wave)) return challenge;
+  }
+  return null;
+}
+
+// Letters a lockout boss may ban. Common enough to hurt, never so many that
+// the board runs dry.
+const LOCKOUT_LETTERS = ['E', 'A', 'R', 'I', 'O', 'T', 'N', 'S'];
+
+/**
+ * A boss for this wave that the board can support, or null when none fits.
+ * For a letter lockout, banned letters are drawn until enough words survive.
+ */
+export function pickBossWave(
+  wave: number,
+  candidates: WaveCandidate[],
+  rng: () => number = Math.random,
+  exclude: BossType | null = null
+): BossWave | null {
+  const types = shuffled((Object.keys(BOSS_TYPES) as BossType[]).filter(t => t !== exclude), rng);
+  for (const type of types) {
+    const boss = BOSS_TYPES[type](wave);
+    if (boss.type === 'letter_lockout') {
+      const count = Math.min(2 + Math.floor(wave / 10), 4);
+      let fits = false;
+      for (let attempt = 0; attempt < 12 && !fits; attempt++) {
+        boss.bannedLetters = shuffled(LOCKOUT_LETTERS, rng).slice(0, count);
+        fits = bossFitsBoard(boss, candidates);
+      }
+      if (!fits) continue;
+      return boss;
+    }
+    if (bossFitsBoard(boss, candidates)) return boss;
+  }
+  return null;
+}
+
+// ============================================================================
 // COMBO SYSTEM
 // ============================================================================
 
@@ -486,38 +676,32 @@ export function checkLifeRecovery(
   bossDefeated: boolean,
   comboAchieved: number
 ): { lives: number; fragments: number; message?: string } {
-  let livesGained = 0;
+  // Lives come back a fragment at a time: three fragments make a life. A
+  // finished wave used to hand out whole lives (one per boss, one per wave
+  // once two perfect waves were strung together, one every tenth wave), which
+  // refilled them faster than a player could lose them.
   let newFragments = lifeFragments;
   const messages: string[] = [];
 
-  // Perfect wave bonus (2 perfect waves = 1 life)
-  if (perfectWaveStreak >= 2) {
-    livesGained += 1;
-    messages.push('✨ Perfect wave streak! +1 life');
-  }
-
-  // Milestone lives (every 10 waves)
-  if (wave > 0 && wave % 10 === 0) {
-    livesGained += 1;
-    messages.push('🎯 Wave milestone reached! +1 life');
-  }
-
-  // Boss victory life
   if (bossDefeated) {
-    livesGained += 1;
-    messages.push('👑 Boss defeated! +1 life');
+    newFragments += 1;
+    messages.push('👑 Boss defeated! +1 life fragment');
   }
 
-  // Combo life fragments (10+ combo = fragment, 3 fragments = 1 life)
-  if (comboAchieved >= 10) {
+  // Every third perfect wave in a row
+  if (perfectWaveStreak > 0 && perfectWaveStreak % 3 === 0) {
     newFragments += 1;
-    if (newFragments >= 3) {
-      livesGained += 1;
-      newFragments -= 3;
-      messages.push('💎 Life fragments combined! +1 life');
-    } else {
-      messages.push(`💎 Life fragment earned! (${newFragments}/3)`);
-    }
+    messages.push('✨ Three perfect waves in a row! +1 life fragment');
+  }
+
+  // (A 10-word combo also earns a fragment, and a 15-word combo a life.
+  // Those are paid once, when the combo gets there: see COMBO_MILESTONES.)
+
+  let livesGained = 0;
+  if (newFragments >= 3) {
+    livesGained = 1;
+    newFragments -= 3;
+    messages.push('💎 Life fragments combined! +1 life');
   }
 
   return {
@@ -531,7 +715,30 @@ export function checkLifeRecovery(
 // SHOP SYSTEM
 // ============================================================================
 
+// Shop prices rise with the run: each item's base price is multiplied by this.
+// The base prices date from a scoring scale where a word was worth tens of
+// points. At today's scores (hundreds per word, thousands per wave) they made
+// an extra life cost about one word, so every shop visit was a free life.
+//
+// Scores also grow faster than linearly through a run (the combo multiplier
+// reaches 5x), so the scale does too: x15 at the first shop (wave 6), x30 at
+// wave 11, x50 at wave 16, x75 at wave 21. An extra life then costs 7,500,
+// 15,000, 25,000 and 37,500 points: a real share of the score each time.
+export function shopPriceScale(wave: number): number {
+  const tier = 1 + Math.floor(wave / 5);
+  return 5 * tier * (tier + 1) / 2;
+}
+
 export function generateShopItems(wave: number, currentScore: number): ShopItem[] {
+  return baseShopItems(wave).map(item => {
+    const cost = item.cost * shopPriceScale(wave);
+    return { ...item, cost, available: currentScore >= cost };
+  });
+}
+
+// Items at their base prices. `available` is recomputed by generateShopItems
+// once the price has been scaled.
+function baseShopItems(wave: number, currentScore: number = Infinity): ShopItem[] {
   const baseItems: ShopItem[] = [
     {
       type: 'extra_life',
@@ -621,6 +828,10 @@ export function generateRandomEvent(wave: number): ChoiceEvent | null {
 
   const eventTypes: EventType[] = ['merchant', 'blessing', 'curse', 'gambit', 'mystery'];
   const randomType = eventTypes[Math.floor(Math.random() * eventTypes.length)];
+  // Point amounts follow the same scale as shop prices, so they stay in
+  // proportion to the score as the run goes on.
+  const points = (base: number) => base * shopPriceScale(wave);
+  const shown = (base: number) => points(base).toLocaleString();
 
   const events: Record<EventType, ChoiceEvent[]> = {
     merchant: [
@@ -637,8 +848,8 @@ export function generateRandomEvent(wave: number): ChoiceEvent | null {
             risk: 'high'
           },
           {
-            text: 'Trade 200 points for a shield',
-            effect: { score: -200, shield: 1 },
+            text: `Trade ${shown(200)} points for a shield`,
+            effect: { score: -points(200), shield: 1 },
             risk: 'medium'
           },
           {
@@ -663,8 +874,8 @@ export function generateRandomEvent(wave: number): ChoiceEvent | null {
             risk: 'low'
           },
           {
-            text: 'Gain 300 points',
-            effect: { score: 300 },
+            text: `Gain ${shown(300)} points`,
+            effect: { score: points(300) },
             risk: 'low'
           },
           {
@@ -689,8 +900,8 @@ export function generateRandomEvent(wave: number): ChoiceEvent | null {
             risk: 'medium'
           },
           {
-            text: 'Lose 100 points',
-            effect: { score: -100 },
+            text: `Lose ${shown(100)} points`,
+            effect: { score: -points(100) },
             risk: 'medium'
           },
           {
@@ -716,14 +927,16 @@ export function generateRandomEvent(wave: number): ChoiceEvent | null {
             risk: 'high'
           },
           {
-            text: 'Risk 300 points for 800 points (50% chance)',
+            text: `Risk ${shown(300)} points for ${shown(800)} points (50% chance)`,
             // BUG FIX #4: Mark as gamble, don't pre-roll
             effect: { gamble: 'score_gambit' },
             risk: 'high'
           },
           {
-            text: 'Play it safe',
-            effect: { shield: 1 },
+            // A small sure thing. (This used to be a free shield, which made
+            // the safe choice the best one.)
+            text: `Play it safe: gain ${shown(100)} points`,
+            effect: { score: points(100) },
             risk: 'low'
           }
         ]

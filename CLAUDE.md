@@ -37,6 +37,24 @@ same list applies there.
 To bring a mode back, remove it from `HIDDEN_MODES`. Do not describe a hidden
 mode in store listings, screenshots or other player-facing text.
 
+## Game balance
+
+- **Medal targets are per mode**: `src/lib/medalTargets.ts`. A mode with no
+  entry there has no medals. The game reads them through `medalBenchmarks` in
+  `WordPathGame.tsx`; the `benchmarks` state only carries the board's rating
+  and word count. The README's "Medals" table repeats the numbers: change
+  both together.
+- **Survival waves** are planned in `src/lib/survivalModeLogic.ts`
+  (`pickWaveChallenge`, `pickBossWave`, word limits, `checkLifeRecovery`,
+  shop prices) and run by `queueSurvivalWave`, `failSurvivalWave` and
+  `completeSurvivalWave` in `WordPathGame.tsx`. The only ways to lose a life
+  are running out of a wave's words or its time. The README's "Survival"
+  section describes the rules for players: keep it in step.
+- These numbers were tuned in November 2026 by a test bot playing the real
+  game at three skill levels. The bot is not in the repository. If balance is
+  changed again, measure before and after rather than guessing: word scores
+  run to hundreds of points each, and Survival's combo multiplier reaches 5x.
+
 ## Mobile app (mobile/)
 
 - **iOS only for now.** Android is not supported at first, so the build and
