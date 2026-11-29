@@ -822,30 +822,64 @@ export function handleXFactorTiles(
   return { xChanged, board: resultBoard, specialTiles: resultTiles };
 }
 
-// Apply Magnet spawn effect: replace orthogonal neighbors with random vowels
+// Magnet spawn effect: orthogonal neighbors that are plain, non-vowel tiles get
+// a random vowel. `drawn` lists the tiles that changed, so the Magnet can turn
+// one of them Wild when it is played (see pickMagnetWildTarget).
 export function applyMagnetSpawnEffect(
   pos: Pos,
   board: string[][],
   specialTiles: SpecialTile[][],
   size: number,
   rng: () => number = Math.random
-): string[][] {
+): { board: string[][]; drawn: Pos[] } {
   const newBoard = board.map(row => [...row]);
-  const orthogonal = [
+  const drawn: Pos[] = [];
+  for (const adj of orthogonalNeighbors(pos, size)) {
+    if (specialTiles[adj.r][adj.c].type === null) {
+      const currentLetter = newBoard[adj.r][adj.c];
+      if (!MAGNET_VOWELS.includes(currentLetter.toUpperCase())) {
+        newBoard[adj.r][adj.c] = MAGNET_VOWELS[Math.floor(rng() * MAGNET_VOWELS.length)];
+        drawn.push(adj);
+      }
+    }
+  }
+  return { board: newBoard, drawn };
+}
+
+function orthogonalNeighbors(pos: Pos, size: number): Pos[] {
+  return [
     { r: pos.r - 1, c: pos.c },
     { r: pos.r + 1, c: pos.c },
     { r: pos.r, c: pos.c - 1 },
     { r: pos.r, c: pos.c + 1 },
-  ];
-  for (const adj of orthogonal) {
-    if (within(adj.r, adj.c, size) && specialTiles[adj.r][adj.c].type === null) {
-      const currentLetter = newBoard[adj.r][adj.c];
-      if (!MAGNET_VOWELS.includes(currentLetter.toUpperCase())) {
-        newBoard[adj.r][adj.c] = MAGNET_VOWELS[Math.floor(rng() * MAGNET_VOWELS.length)];
-      }
-    }
-  }
-  return newBoard;
+  ].filter(p => within(p.r, p.c, size));
+}
+
+// How long the Wild tile a played Magnet leaves behind stays on the board.
+export const MAGNET_WILD_EXPIRY_TURNS = 3;
+
+// The tile a played Magnet turns Wild: one of the vowels it pulled in, as long
+// as that tile is still a plain, unfrozen vowel. A Magnet that pulled nothing
+// in (its neighbors were vowels already), or one from a game saved before
+// `drawn` existed, falls back to any plain vowel beside it. Returns null when
+// there is no such tile, and then no Wild appears.
+export function pickMagnetWildTarget(
+  magnetPos: Pos,
+  drawn: Pos[] | undefined,
+  board: string[][],
+  specialTiles: SpecialTile[][],
+  size: number,
+  rng: () => number = Math.random
+): Pos | null {
+  const eligible = (p: Pos) =>
+    within(p.r, p.c, size) &&
+    specialTiles[p.r][p.c].type === null &&
+    !specialTiles[p.r][p.c].frozen &&
+    MAGNET_VOWELS.includes(board[p.r][p.c].toUpperCase());
+  let candidates = (drawn ?? []).filter(eligible);
+  if (candidates.length === 0) candidates = orthogonalNeighbors(magnetPos, size).filter(eligible);
+  if (candidates.length === 0) return null;
+  return candidates[Math.floor(rng() * candidates.length)];
 }
 
 // Apply Freeze spawn effect: mark orthogonal neighbors as frozen

@@ -89,6 +89,7 @@ import { ResultsDialog, type ResultsSummary } from "./ResultsDialog";
 import {
   ENHANCED_TILE_RARITIES, K_MIN_WORDS, MAX_DFS_NODES, SPECIAL_TILE_RARITIES,
   applyFreezeSpawnEffect, applyMagnetSpawnEffect, checkAndAwardAchievements,
+  MAGNET_WILD_EXPIRY_TURNS, pickMagnetWildTarget,
   computeScoreBreakdown, constrainedRandomLetter, findPlayableWords,
   generateSolvableBoard, getDailyMovesLimit, getDailySeed, gradeForScore,
   handleBombBlast, handleShuffleTiles, handleXFactorTiles, isEnhancedPowerupsEnabled,
@@ -1120,9 +1121,26 @@ function WordPathGame({
         newSpecialTiles[pos.r][pos.c] = { ...specialTile, frozen: existingFrozen || specialTile.frozen };
         spawned.push(`${specialTile.type} at row ${pos.r + 1} column ${pos.c + 1}`);
         if (specialTile.type === "wild") newWildPositions.push(keyOf(pos));
-        if (specialTile.type === "magnet") trackedBoard = applyMagnetSpawnEffect(pos, trackedBoard, newSpecialTiles, size);
+        if (specialTile.type === "magnet") {
+          const pull = applyMagnetSpawnEffect(pos, trackedBoard, newSpecialTiles, size);
+          trackedBoard = pull.board;
+          newSpecialTiles[pos.r][pos.c] = { ...newSpecialTiles[pos.r][pos.c], drawn: pull.drawn };
+        }
         if (specialTile.type === "freeze") newSpecialTiles = applyFreezeSpawnEffect(pos, newSpecialTiles, size);
       }
+    }
+    // A Magnet played in this word turns one of the vowels it pulled in Wild.
+    // This runs after the regular spawns, so on Daily boards the tiles shown
+    // under "Next tiles" still land where the preview said.
+    for (const magnetPos of wordPath) {
+      const magnet = specialTiles[magnetPos.r][magnetPos.c];
+      if (magnet.type !== "magnet") continue;
+      const target = pickMagnetWildTarget(magnetPos, magnet.drawn, trackedBoard, newSpecialTiles, size, effectRng);
+      if (!target) continue;
+      newSpecialTiles[target.r][target.c] = { type: "wild", expiryTurns: MAGNET_WILD_EXPIRY_TURNS };
+      newWildPositions.push(keyOf(target));
+      spawned.push(`wild at row ${target.r + 1} column ${target.c + 1}, left by the Magnet`);
+      toast.info("Magnet left a Wild tile behind!");
     }
     if (spawned.length) announce(`New special tile${spawned.length > 1 ? "s" : ""}: ${spawned.join("; ")}`);
     if (newWildPositions.length > 0) {
@@ -1645,7 +1663,11 @@ function WordPathGame({
       updatedSpecialTiles[pos.r][pos.c] = { ...specialTile, frozen: updatedSpecialTiles[pos.r][pos.c].frozen };
       spawned.push(`${specialTile.type} at row ${pos.r + 1} column ${pos.c + 1}`);
       if (specialTile.type === "wild") newWildPositions.push(keyOf(pos));
-      if (specialTile.type === "magnet") updatedBoard = applyMagnetSpawnEffect(pos, updatedBoard, updatedSpecialTiles, gridSize, tileRng);
+      if (specialTile.type === "magnet") {
+        const pull = applyMagnetSpawnEffect(pos, updatedBoard, updatedSpecialTiles, gridSize, tileRng);
+        updatedBoard = pull.board;
+        updatedSpecialTiles[pos.r][pos.c] = { ...updatedSpecialTiles[pos.r][pos.c], drawn: pull.drawn };
+      }
       if (specialTile.type === "freeze") updatedSpecialTiles = applyFreezeSpawnEffect(pos, updatedSpecialTiles, gridSize);
     }
 

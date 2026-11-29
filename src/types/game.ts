@@ -12,6 +12,8 @@ export type SpecialTile = {
   value?: number;
   expiryTurns?: number;
   frozen?: boolean;
+  /** Magnet only: the tiles it pulled a vowel into when it landed. */
+  drawn?: Pos[];
 };
 
 export type ScoreBreakdown = {

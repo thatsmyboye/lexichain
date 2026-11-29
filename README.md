@@ -31,7 +31,7 @@ All 13 special tile types can appear during play. Each is visually distinct by b
 | **Freeze** ❄️ | Dotted border + inner rim | Freezes orthogonally adjacent tiles on spawn; frozen tiles cannot be shuffled or replaced. |
 | **Decay** 🦠 | Yellow-green gradient | Spreads to adjacent tiles each turn, swapping them for low-value letters. |
 | **Mirror** 🪞 | Light grey, square corners | Repeats the letter immediately before it in your word path. |
-| **Magnet** 🧲 | Red-grey gradient | On spawn, pulls vowels into all orthogonally adjacent positions. |
+| **Magnet** 🧲 | Red-grey gradient | On spawn, pulls vowels into all orthogonally adjacent positions. When played in a word, one of those vowels becomes a Wild tile. |
 | **Bomb** 💣 | Circular tile | Blasts all tiles within a Manhattan distance of 2 when used, removing their special types. |
 | **Chain** ⛓️ | Amber gradient | Adds +10 bonus per path tile beyond 4, per Chain tile in the word. |
 | **Ghost** 👻 | Dashed border + fade | Contributes no letter — useful for routing a path without adding to the word. |

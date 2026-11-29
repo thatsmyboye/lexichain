@@ -54,7 +54,7 @@ export const SPECIAL_TILE_INFO: Record<NonNullable<SpecialTileType>, SpecialTile
   magnet: {
     name: "Magnet",
     summary: "Pulls vowels nearby",
-    detail: "When it lands, it pulls vowels into the tiles directly above, below, left, and right of it.",
+    detail: "When it lands, it pulls vowels into the tiles directly above, below, left, and right of it. Play it in a word and one of those vowels turns into a Wild tile.",
   },
   bomb: {
     name: "Bomb",
