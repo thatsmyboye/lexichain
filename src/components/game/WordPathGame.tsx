@@ -51,10 +51,11 @@ import {
   type ComboState,
   type ChoiceEvent,
   type PlayerPerformance,
-  getRandomWaveChallenge,
-  getRandomBossWave,
+  type WaveChallengeType,
+  type BossType,
   getRandomPowerUp,
   POWER_UPS,
+  WAVE_CHALLENGES,
   shouldShowShop,
   shouldTriggerEvent
 } from "@/lib/survivalMode";
@@ -68,7 +69,14 @@ import {
   generateShopItems,
   generateRandomEvent,
   applyEventEffect,
-  updatePerformance
+  updatePerformance,
+  pickWaveChallenge,
+  pickBossWave,
+  challengeWordLimit,
+  bossWordLimit,
+  isPerfectChallenge,
+  shopPriceScale,
+  type WaveFailReason
 } from "@/lib/survivalModeLogic";
 import {
   LivesDisplay,
@@ -279,6 +287,17 @@ function WordPathGame({
   const [survivalDifficultyFrozen, setSurvivalDifficultyFrozen] = useState(0);
   const [survivalChallengeTimeRemaining, setSurvivalChallengeTimeRemaining] = useState<number | undefined>(undefined);
   const [survivalPointsMultiplier, setSurvivalPointsMultiplier] = useState(1.0);
+  // Words that may be played in the current wave (null = no limit).
+  const [survivalWordLimit, setSurvivalWordLimit] = useState<number | null>(null);
+  // A wave waiting to be set up. The challenge is chosen once the board has
+  // settled after the last word, so it can be matched to what the board holds.
+  // `exclude` is the challenge the player just failed; `attempt` counts fresh
+  // boards dealt while looking for one that fits.
+  const [survivalPendingWave, setSurvivalPendingWave] = useState<{ wave: number; exclude: string | null; attempt: number } | null>(null);
+  const survivalDeadlineRef = useRef(0);
+  // Set while a word is being committed when it uses up the wave's words;
+  // resolveTurnEnd acts on it once the commit has finished.
+  const survivalWaveFailRef = useRef<WaveFailReason | null>(null);
 
   const [zenHintsUsed, setZenHintsUsed] = useState(0);
   const [zenUndoStack, setZenUndoStack] = useState<Array<{board: string[][], specialTiles: SpecialTile[][], usedWords: typeof usedWords, score: number, lastWordTiles: Set<string>}>>([]);
@@ -410,6 +429,108 @@ function WordPathGame({
       endGame({ title: "Time's up!", reason: `You found ${timeAttackWordsFound} word${timeAttackWordsFound === 1 ? "" : "s"} against the clock.`, finalScore: score });
     }
   }, [timeAttackTimeRemaining, settings.mode, timeAttackStarted, gameOver]);
+
+  // Survival: set up a queued wave once the board has settled and any shop
+  // or event has closed. The challenge (or boss, every fifth wave) is picked
+  // from the ones the current board can support; if none fits, a fresh board
+  // is dealt and the pick is tried again.
+  useEffect(() => {
+    if (!survivalPendingWave || settings.mode !== "survival" || !survivalStarted || gameOver) return;
+    if (survivalShowShop || survivalPendingEvent || isGenerating || !board || !dict || !sorted) return;
+    const { wave, exclude, attempt } = survivalPendingWave;
+    const isBoss = wave % 5 === 0;
+    const used = new Set(usedWords.map(entry => entry.word));
+    const playable = findPlayableWords({ board, specialTiles, mustReuse: new Set(), wordSet: dict, sortedArr: sorted, used, limit: 400, maxNodes: 120000 });
+    const candidates = playable.words.map(w => ({ word: w.word, path: w.path.map(pos => ({ row: pos.r, col: pos.c })) }));
+
+    let boss = isBoss ? pickBossWave(wave, candidates, Math.random, exclude as BossType | null) : null;
+    let challenge = isBoss ? null : pickWaveChallenge(wave, candidates, Math.random, exclude as WaveChallengeType | null);
+
+    // Stone Gauntlet: drop stones on the board, keeping enough words playable.
+    // If no placement leaves enough, another boss is picked.
+    let gauntletTiles: SpecialTile[][] | null = null;
+    if (boss?.type === "stone_gauntlet") {
+      const open: Pos[] = [];
+      for (let r = 0; r < size; r++) {
+        for (let c = 0; c < size; c++) {
+          const tile = specialTiles[r][c];
+          if (tile.type === null && !tile.frozen && !lastWordTiles.has(keyOf({ r, c }))) open.push({ r, c });
+        }
+      }
+      for (let count = Math.min(boss.stoneCount ?? 4, open.length); count >= 3 && !gauntletTiles; count--) {
+        for (let tries = 0; tries < 6 && !gauntletTiles; tries++) {
+          const spots = [...open].sort(() => Math.random() - 0.5).slice(0, count);
+          const trial = specialTiles.map(row => row.map(tile => ({ ...tile })));
+          spots.forEach(pos => { trial[pos.r][pos.c] = { type: "stone", expiryTurns: 6 }; });
+          const left = findPlayableWords({ board, specialTiles: trial, mustReuse: lastWordTiles, wordSet: dict, sortedArr: sorted, used, limit: boss.requirement + 6, maxNodes: 120000 });
+          if (left.words.length >= boss.requirement + 5) gauntletTiles = trial;
+        }
+      }
+      if (!gauntletTiles) boss = pickBossWave(wave, candidates, Math.random, "stone_gauntlet");
+    }
+
+    if (!boss && !challenge) {
+      if (attempt < 3) {
+        refreshBoard(score);
+        setSurvivalPendingWave({ wave, exclude, attempt: attempt + 1 });
+        toast.info("Fresh board for the next wave.");
+        return;
+      }
+      // Three fresh boards in a row could not support a challenge. A plain
+      // word count always works, so the run is never left without a wave.
+      challenge = WAVE_CHALLENGES.word_count(wave);
+    }
+
+    setSurvivalPendingWave(null);
+    const limit = boss ? bossWordLimit(boss, wave) : challengeWordLimit(challenge!, wave);
+    const timeLimit = (boss ? boss.timeLimit : challenge!.timeLimit) ?? null;
+    setSurvivalWordLimit(limit);
+    if (timeLimit) {
+      survivalDeadlineRef.current = Date.now() + timeLimit * 1000;
+      setSurvivalChallengeTimeRemaining(timeLimit);
+    } else {
+      survivalDeadlineRef.current = 0;
+      setSurvivalChallengeTimeRemaining(undefined);
+    }
+    const pressure = timeLimit ? `${timeLimit} seconds` : limit !== null ? `${limit} words` : "";
+    if (boss) {
+      if (gauntletTiles) setSpecialTiles(gauntletTiles);
+      setSurvivalCurrentBoss(boss);
+      setSurvivalBossWordRequired(true);
+      toast.warning(`${boss.icon} Boss Wave ${wave}! ${boss.description}${pressure ? ` (${pressure})` : ""}`, { duration: 4000 });
+      announce(`Boss wave ${wave}. ${boss.description}.${pressure ? ` You have ${pressure}.` : ""}`, "assertive");
+    } else if (challenge) {
+      setSurvivalCurrentChallenge(challenge);
+      toast.info(`🌊 Wave ${wave}: ${challenge.description}${pressure ? ` (${pressure})` : ""}`, { duration: 4000 });
+      announce(`Wave ${wave}. ${challenge.description}.${pressure ? ` You have ${pressure}.` : ""}`);
+    }
+  }, [survivalPendingWave, survivalShowShop, survivalPendingEvent, settings.mode, survivalStarted, gameOver, isGenerating, board, specialTiles, usedWords, dict, sorted]);
+
+  // Survival: the clock on timed waves. The deadline lives in a ref so the
+  // countdown stays accurate when the tab is throttled.
+  const survivalTimed = survivalChallengeTimeRemaining !== undefined;
+  useEffect(() => {
+    if (settings.mode !== "survival" || !survivalStarted || gameOver || !survivalTimed) return;
+    const interval = setInterval(() => {
+      if (!survivalDeadlineRef.current) return;
+      setSurvivalChallengeTimeRemaining(Math.max(0, Math.ceil((survivalDeadlineRef.current - Date.now()) / 1000)));
+    }, 250);
+    return () => clearInterval(interval);
+  }, [settings.mode, survivalStarted, gameOver, survivalTimed]);
+
+  const prevSurvivalTimeRef = useRef(survivalChallengeTimeRemaining);
+  useEffect(() => {
+    const prev = prevSurvivalTimeRef.current;
+    prevSurvivalTimeRef.current = survivalChallengeTimeRemaining;
+    if (settings.mode !== "survival" || !survivalStarted || gameOver) return;
+    if (survivalChallengeTimeRemaining === undefined || prev === survivalChallengeTimeRemaining) return;
+    if (survivalChallengeTimeRemaining === 10) announce("10 seconds left", "assertive");
+    if (survivalChallengeTimeRemaining > 0 && survivalChallengeTimeRemaining <= 10) playSound("tick");
+    if (survivalChallengeTimeRemaining <= 0 && survivalDeadlineRef.current) {
+      survivalDeadlineRef.current = 0;
+      failSurvivalWave("time", score, usedWords);
+    }
+  }, [survivalChallengeTimeRemaining, settings.mode, survivalStarted, gameOver]);
 
   // Save standard game result and update goals when game ends
   const saveGameResult = useCallback(async () => {
@@ -895,6 +1016,19 @@ function WordPathGame({
       } else if (survivalComboState.currentCombo > 1) {
         announce("Combo broken");
       }
+      // "No mistakes" waves: a wrong word wipes the progress and costs a word.
+      if (!hasSafetyNet && isPerfectChallenge(survivalCurrentChallenge, survivalBossWordRequired ? survivalCurrentBoss : null)) {
+        const wordsUsed = survivalWordsThisWave + 1;
+        setSurvivalWordsThisWave(wordsUsed);
+        setSurvivalChallengeProgress(0);
+        setSurvivalBossProgress(0);
+        const needed = survivalBossWordRequired ? survivalCurrentBoss?.requirement ?? 1 : survivalCurrentChallenge?.target ?? 1;
+        if (survivalWordLimit !== null && survivalWordLimit - wordsUsed < needed) {
+          failSurvivalWave("words", score, usedWords);
+        } else {
+          toast.error("Mistake! Your progress starts over, and it cost a word.");
+        }
+      }
     }
   }
 
@@ -1290,6 +1424,14 @@ function WordPathGame({
     const end = (title: string, reason: string) =>
       endGame({ title, reason, finalScore, prevScore, words: playedWords, movesUsedFinal: movesAfter });
 
+    // Survival: the word just played used up the wave's words
+    if (settings.mode === "survival" && survivalWaveFailRef.current) {
+      const reason = survivalWaveFailRef.current;
+      survivalWaveFailRef.current = null;
+      failSurvivalWave(reason, finalScore, playedWords);
+      return;
+    }
+
     if (isDailyMode && movesAfter >= settings.dailyMovesLimit) {
       end("Daily Challenge complete", `You used all ${settings.dailyMovesLimit} moves.`);
       return;
@@ -1324,15 +1466,16 @@ function WordPathGame({
         announce(`Board cleared. Level ${nextLevel}.`);
         return;
       }
+      // Survival is in this list too: a board running dry is not the player's
+      // doing, so it costs nothing. Lives are lost by failing a wave
+      // (failSurvivalWave).
       case "zen":
       case "chaos":
       case "time_attack":
+      case "survival":
         refreshBoard(finalScore);
         toast.info("No words left — here's a fresh board. Your score carries over.");
         announce("No words left. New board.");
-        return;
-      case "survival":
-        loseLife(finalScore, playedWords);
         return;
       default: {
         const unblocked = findPlayableWords({
@@ -1367,45 +1510,102 @@ function WordPathGame({
     setZenUndoStack([]);
   }
 
-  // Survival: shields and Life Link absorb a hit before a life is lost
-  function loseLife(finalScore: number, playedWords: { word: string; score: number }[]) {
+  // Survival: clears the current wave and asks for `wave` to be set up. The
+  // wave planning effect picks the challenge once the board has settled (and
+  // any shop or event has closed).
+  function queueSurvivalWave(wave: number, exclude: string | null = null) {
+    setSurvivalCurrentChallenge(null);
+    setSurvivalCurrentBoss(null);
+    setSurvivalBossWordRequired(false);
+    setSurvivalChallengeProgress(0);
+    setSurvivalBossProgress(0);
+    setSurvivalWaveScore(0);
+    setSurvivalMistakesThisWave(0);
+    setSurvivalWordsThisWave(0);
+    setSurvivalWordLimit(null);
+    survivalDeadlineRef.current = 0;
+    setSurvivalChallengeTimeRemaining(undefined);
+    setSurvivalPendingWave({ wave, exclude, attempt: 0 });
+  }
+
+  // Survival: the wave was not finished within its words or its time. That
+  // costs a life (a shield or Life Link takes the hit first), and the same
+  // wave starts over on a fresh board with a different challenge.
+  function failSurvivalWave(reason: WaveFailReason, finalScore: number, playedWords: { word: string; score: number }[]) {
+    const cause = reason === "time" ? "Time's up" : "Out of words";
+    const failedType = (survivalBossWordRequired ? survivalCurrentBoss?.type : survivalCurrentChallenge?.type) ?? null;
+    const lifeLink = survivalActivePowerUps.find(ap => ap.powerUp.type === "life_link");
     if (survivalShields > 0) {
       setSurvivalShields(prev => prev - 1);
-      refreshBoard(finalScore);
-      toast.success("🛡️ Your shield absorbed the hit — fresh board!");
-      announce("Shield absorbed the hit. New board.");
-      return;
-    }
-    const lifeLink = survivalActivePowerUps.find(ap => ap.powerUp.type === "life_link");
-    if (lifeLink) {
+      toast.success(`🛡️ ${cause}, but your shield absorbed the hit.`);
+      announce(`${cause}. Your shield absorbed the hit. Wave ${survivalWave} starts over.`, "assertive");
+    } else if (lifeLink) {
       setSurvivalActivePowerUps(prev => prev.filter(ap => ap !== lifeLink));
-      refreshBoard(finalScore);
-      toast.success("💚 Life Link absorbed the hit — fresh board!");
-      announce("Life Link absorbed the hit. New board.");
-      return;
+      toast.success(`💚 ${cause}, but Life Link absorbed the hit.`);
+      announce(`${cause}. Life Link absorbed the hit. Wave ${survivalWave} starts over.`, "assertive");
+    } else {
+      const newLives = survivalLives - 1;
+      setSurvivalLives(Math.max(0, newLives));
+      if (newLives <= 0) {
+        survivalDeadlineRef.current = 0;
+        setSurvivalChallengeTimeRemaining(undefined);
+        endGame({
+          title: "💀 Survival over",
+          reason: `${cause} on wave ${survivalWave}, with no lives left.`,
+          finalScore,
+          showGrade: false,
+          words: playedWords,
+          extraStats: [
+            { label: "Wave reached", value: String(survivalWave) },
+            { label: "Best combo", value: String(survivalComboState.maxCombo) },
+          ],
+        });
+        return;
+      }
+      toast.warning(`💔 ${cause}. You lost a life: ${newLives} left.`);
+      announce(`${cause}. You lost a life, ${newLives} left. Wave ${survivalWave} starts over.`, "assertive");
     }
-    const newLives = survivalLives - 1;
-    setSurvivalLives(Math.max(0, newLives));
-    if (newLives <= 0) {
-      endGame({
-        title: "💀 Survival over",
-        reason: `Out of lives on wave ${survivalWave}.`,
-        finalScore,
-        showGrade: false,
-        words: playedWords,
-        extraStats: [
-          { label: "Wave reached", value: String(survivalWave) },
-          { label: "Best combo", value: String(survivalComboState.maxCombo) },
-        ],
-      });
-      return;
-    }
-    const newWave = survivalWave + 1;
-    setSurvivalWave(newWave);
+    setSurvivalComboState(prev => ({ ...prev, currentCombo: 0, comboMultiplier: 1.0, comboActive: false }));
+    setSurvivalPerfectWaveStreak(0);
     refreshBoard(finalScore);
-    setStamp({ id: Date.now(), label: `Wave ${newWave}`, points: 0 });
-    toast.warning(`💔 No words left — you lost a life. ${newLives} remaining.`);
-    announce(`No words left. You lost a life, ${newLives} remaining. Wave ${newWave}.`, "assertive");
+    queueSurvivalWave(survivalWave, failedType);
+    setStamp({ id: Date.now(), label: `Wave ${survivalWave} again`, points: 0 });
+  }
+
+  // Survival: the wave's challenge or boss is done. Lives may be won back,
+  // wave-long power-ups tick down, and the next wave is queued. The shop
+  // opens after a boss and a choice event can come up; a boss wave itself
+  // always starts straight away.
+  function completeSurvivalWave(bossDefeated: boolean, combo: number, fragments: number) {
+    const perfectWave = survivalMistakesThisWave === 0;
+    const newPerfectStreak = perfectWave ? survivalPerfectWaveStreak + 1 : 0;
+    setSurvivalPerfectWaveStreak(newPerfectStreak);
+
+    const recovery = checkLifeRecovery(survivalWave, newPerfectStreak, fragments, bossDefeated, combo);
+    if (recovery.lives > 0) setSurvivalLives(prev => Math.min(prev + recovery.lives, survivalMaxLives));
+    if (recovery.message) toast.success(recovery.message, { duration: 3000 });
+    setSurvivalLifeFragments(recovery.fragments);
+
+    setSurvivalActivePowerUps(prev =>
+      prev.map(ap => ({
+        ...ap,
+        remainingWaves: ap.remainingWaves !== undefined ? ap.remainingWaves - 1 : undefined
+      })).filter(ap => ap.remainingWaves === undefined || ap.remainingWaves > 0)
+    );
+    if (survivalDifficultyFrozen > 0) setSurvivalDifficultyFrozen(prev => prev - 1);
+    if (survivalPointsMultiplier > 1.0) setSurvivalPointsMultiplier(1.0);
+
+    const nextWave = survivalWave + 1;
+    if (!bossDefeated) toast.success(`✨ Wave ${survivalWave} complete!`);
+    setSurvivalWave(nextWave);
+    queueSurvivalWave(nextWave);
+    if (nextWave % 5 === 0) return;
+    if (shouldShowShop(nextWave)) {
+      setSurvivalShowShop(true);
+    } else if (shouldTriggerEvent(nextWave)) {
+      const event = generateRandomEvent(nextWave);
+      if (event) setSurvivalPendingEvent(event);
+    }
   }
 
   function endGame(opts: {
@@ -2484,7 +2684,9 @@ function WordPathGame({
       );
       setSurvivalPerformance(updatedPerf);
 
-      // Process combo rewards
+      // Process combo rewards. `fragments` follows the life fragments through
+      // this word, so a wave finished by the same word counts from the new total.
+      let fragments = survivalLifeFragments;
       rewards.forEach(reward => {
         if (reward === 'common_powerup') {
           const powerUp = getRandomPowerUp('common');
@@ -2499,15 +2701,15 @@ function WordPathGame({
           setSurvivalInventoryPowerUps(prev => [...prev, powerUp]);
           toast.success(`💎 Epic combo reward: ${powerUp.name}!`);
         } else if (reward === 'life_fragment') {
-          const newFragments = survivalLifeFragments + 1;
-          if (newFragments >= 3) {
+          fragments += 1;
+          if (fragments >= 3) {
+            fragments -= 3;
             setSurvivalLives(prev => Math.min(prev + 1, survivalMaxLives));
-            setSurvivalLifeFragments(0);
             toast.success('💎 Life fragments combined! +1 life');
           } else {
-            setSurvivalLifeFragments(newFragments);
-            toast.success(`💎 Life fragment earned! (${newFragments}/3)`);
+            toast.success(`💎 Life fragment earned! (${fragments}/3)`);
           }
+          setSurvivalLifeFragments(fragments);
         } else if (reward === 'extra_life') {
           // BUG FIX #6: Handle 15-word combo reward
           setSurvivalLives(prev => Math.min(prev + 1, survivalMaxLives));
@@ -2515,195 +2717,60 @@ function WordPathGame({
         }
       });
 
-      // Boss wave logic
-      if (survivalBossWordRequired && survivalCurrentBoss) {
-        const pathPositions = wordPath.map(p => ({ row: p.r, col: p.c }));
-        const bossResult = validateBossWave(
-          survivalCurrentBoss,
-          actualWord,
-          pathPositions,
-          survivalBossProgress,
-          waveScore
-        );
+      // Did this word advance the wave, finish it, or use up its words?
+      const pathPositions = wordPath.map(p => ({ row: p.r, col: p.c }));
+      const wordsUsed = survivalWordsThisWave + 1;
+      let waveComplete = false;
+      let bossDefeated = false;
+      // Words still needed after this one (score waves need at least one more)
+      let stillNeeded = 1;
 
+      if (survivalBossWordRequired && survivalCurrentBoss) {
+        const bossResult = validateBossWave(survivalCurrentBoss, actualWord, pathPositions, survivalBossProgress, waveScore);
+        const countsWords = survivalCurrentBoss.type !== "word_length" && survivalCurrentBoss.type !== "mega_word" && survivalCurrentBoss.type !== "point_threshold";
         if (bossResult.valid) {
           setSurvivalBossProgress(bossResult.progress);
-
           if (bossResult.complete) {
-            // Boss defeated!
-            toast.success(bossResult.message || '👑 Boss defeated!', { duration: 3000 });
-
-            // Wave complete - check for life recovery and rewards
-            const perfectWave = survivalMistakesThisWave === 0;
-            const newPerfectStreak = perfectWave ? survivalPerfectWaveStreak + 1 : 0;
-            setSurvivalPerfectWaveStreak(newPerfectStreak);
-
-            const recovery = checkLifeRecovery(
-              survivalWave,
-              newPerfectStreak,
-              survivalLifeFragments,
-              true, // boss defeated
-              newCombo.currentCombo
-            );
-
-            if (recovery.lives > 0) {
-              setSurvivalLives(prev => Math.min(prev + recovery.lives, survivalMaxLives));
-              toast.success(recovery.message || `❤️ +${recovery.lives} life!`, { duration: 3000 });
-            }
-            setSurvivalLifeFragments(recovery.fragments);
-
-            // Advance to next wave
-            const nextWave = survivalWave + 1;
-            setSurvivalWave(nextWave);
-            setSurvivalWordsThisWave(0);
-            setSurvivalChallengeProgress(0);
-            setSurvivalBossProgress(0);
-            setSurvivalWaveScore(0);
-            setSurvivalMistakesThisWave(0);
-            setSurvivalBossWordRequired(false);
-            setSurvivalCurrentBoss(null);
-
-            // Check for events or shop
-            if (shouldShowShop(nextWave)) {
-              setSurvivalShowShop(true);
-            } else if (shouldTriggerEvent(nextWave)) {
-              const event = generateRandomEvent(nextWave);
-              if (event) {
-                setSurvivalPendingEvent(event);
-              }
-            } else {
-              // Generate next wave challenge
-              const nextChallenge = getRandomWaveChallenge(nextWave);
-              setSurvivalCurrentChallenge(nextChallenge);
-              toast.info(`🌊 Wave ${nextWave}: ${nextChallenge.description}`, { duration: 4000 });
-            }
-
-            // BUG FIX #2: Properly expire power-ups and handle durations
-            setSurvivalActivePowerUps(prev =>
-              prev.map(ap => ({
-                ...ap,
-                remainingWaves: ap.remainingWaves !== undefined ? ap.remainingWaves - 1 : undefined
-              })).filter(ap => ap.remainingWaves === undefined || ap.remainingWaves > 0)
-            );
-
-            if (survivalDifficultyFrozen > 0) {
-              setSurvivalDifficultyFrozen(prev => prev - 1);
-            }
-
-            // BUG FIX #9: Reset double points multiplier after wave
-            if (survivalPointsMultiplier > 1.0) {
-              setSurvivalPointsMultiplier(1.0);
-            }
+            waveComplete = true;
+            bossDefeated = true;
+            toast.success(bossResult.message || "👑 Boss defeated!", { duration: 3000 });
           } else if (bossResult.message) {
             toast.info(bossResult.message);
           }
-        } else if (bossResult.message) {
-          toast.error(bossResult.message);
+          if (countsWords) stillNeeded = survivalCurrentBoss.requirement - bossResult.progress;
+        } else {
+          if (bossResult.message) toast.error(bossResult.message);
+          setSurvivalMistakesThisWave(prev => prev + 1);
+          if (countsWords) stillNeeded = survivalCurrentBoss.requirement - survivalBossProgress;
         }
-      }
-      // Regular challenge logic
-      else if (survivalCurrentChallenge) {
-        const pathPositions = wordPath.map(p => ({ row: p.r, col: p.c }));
-        const challengeResult = validateWaveChallenge(
-          survivalCurrentChallenge,
-          actualWord,
-          pathPositions,
-          survivalChallengeProgress,
-          waveScore
-        );
-
+      } else if (survivalCurrentChallenge) {
+        const challengeResult = validateWaveChallenge(survivalCurrentChallenge, actualWord, pathPositions, survivalChallengeProgress, waveScore);
+        const countsWords = survivalCurrentChallenge.type !== "score_target";
+        const target = survivalCurrentChallenge.target ?? 5;
         if (challengeResult.valid) {
           setSurvivalChallengeProgress(challengeResult.progress);
-          if (challengeResult.message) {
-            toast.info(challengeResult.message);
-          }
-
-          // Check if challenge is complete
-          if (isChallengeComplete(survivalCurrentChallenge, challengeResult.progress)) {
-            const nextWave = survivalWave + 1;
-
-            // Check if next wave is a boss wave
-            if (nextWave % 5 === 0) {
-              // BUG FIX #1: Advance wave counter before boss
-              setSurvivalWave(nextWave);
-              setSurvivalWordsThisWave(0);
-              setSurvivalChallengeProgress(0);
-              setSurvivalWaveScore(0);
-              setSurvivalMistakesThisWave(0);
-
-              const boss = getRandomBossWave(nextWave);
-              setSurvivalCurrentBoss(boss);
-              setSurvivalBossWordRequired(true);
-              setSurvivalCurrentChallenge(null);
-              toast.warning(`${boss.icon} Boss Wave ${nextWave}! ${boss.description}`, { duration: 4000 });
-            } else {
-              // Regular wave complete
-              const perfectWave = survivalMistakesThisWave === 0;
-              const newPerfectStreak = perfectWave ? survivalPerfectWaveStreak + 1 : 0;
-              setSurvivalPerfectWaveStreak(newPerfectStreak);
-
-              const recovery = checkLifeRecovery(
-                survivalWave,
-                newPerfectStreak,
-                survivalLifeFragments,
-                false,
-                newCombo.currentCombo
-              );
-
-              if (recovery.lives > 0) {
-                setSurvivalLives(prev => Math.min(prev + recovery.lives, survivalMaxLives));
-                toast.success(recovery.message || `❤️ +${recovery.lives} life!`, { duration: 3000 });
-              }
-              setSurvivalLifeFragments(recovery.fragments);
-
-              // Advance wave
-              setSurvivalWave(nextWave);
-              setSurvivalWordsThisWave(0);
-              setSurvivalChallengeProgress(0);
-              setSurvivalWaveScore(0);
-              setSurvivalMistakesThisWave(0);
-
-              // Check for shop or events
-              if (shouldShowShop(nextWave)) {
-                setSurvivalShowShop(true);
-              } else if (shouldTriggerEvent(nextWave)) {
-                const event = generateRandomEvent(nextWave);
-                if (event) {
-                  setSurvivalPendingEvent(event);
-                }
-              } else {
-                const nextChallenge = getRandomWaveChallenge(nextWave);
-                setSurvivalCurrentChallenge(nextChallenge);
-                toast.success(`✨ Wave ${survivalWave} complete!\n🌊 Wave ${nextWave}: ${nextChallenge.description}`, { duration: 4000 });
-              }
-
-              // BUG FIX #2: Properly expire power-ups
-              setSurvivalActivePowerUps(prev =>
-                prev.map(ap => ({
-                  ...ap,
-                  remainingWaves: ap.remainingWaves !== undefined ? ap.remainingWaves - 1 : undefined
-                })).filter(ap => ap.remainingWaves === undefined || ap.remainingWaves > 0)
-              );
-
-              if (survivalDifficultyFrozen > 0) {
-                setSurvivalDifficultyFrozen(prev => prev - 1);
-              }
-
-              // BUG FIX #9: Reset double points multiplier after wave
-              if (survivalPointsMultiplier > 1.0) {
-                setSurvivalPointsMultiplier(1.0);
-              }
-            }
-          }
-        } else if (challengeResult.message) {
-          toast.error(challengeResult.message);
+          waveComplete = isChallengeComplete(survivalCurrentChallenge, challengeResult.progress);
+          if (!waveComplete && challengeResult.message) toast.info(challengeResult.message);
+          if (countsWords) stillNeeded = target - challengeResult.progress;
+        } else {
+          if (challengeResult.message) toast.error(challengeResult.message);
           setSurvivalMistakesThisWave(prev => prev + 1);
+          if (countsWords) stillNeeded = target - survivalChallengeProgress;
         }
       }
 
-      setSurvivalWordsThisWave(prev => prev + 1);
+      if (waveComplete) {
+        completeSurvivalWave(bossDefeated, newCombo.currentCombo, fragments);
+      } else {
+        setSurvivalWordsThisWave(wordsUsed);
+        // Out of words, or too few left to finish: the wave is lost. The
+        // commit in progress finishes first (see resolveTurnEnd).
+        if (survivalWordLimit !== null && survivalWordLimit - wordsUsed < stillNeeded) {
+          survivalWaveFailRef.current = "words";
+        }
+      }
 
-      // BUG FIX #2: Properly expire word-based power-ups
+      // Power-ups that last a number of words tick down
       setSurvivalActivePowerUps(prev =>
         prev.map(ap => ({
           ...ap,
@@ -2745,13 +2812,11 @@ function WordPathGame({
     setSurvivalInventoryPowerUps([]);
     setSurvivalPointsMultiplier(1.0);
     setSurvivalComboState({ currentCombo: 0, maxCombo: 0, comboMultiplier: 1.0, comboActive: false, lastWordTime: 0 });
-    const firstChallenge = getRandomWaveChallenge(1);
-    setSurvivalCurrentChallenge(firstChallenge);
-    setSurvivalBossWordRequired(false);
-    setSurvivalCurrentBoss(null);
+    survivalWaveFailRef.current = null;
+    queueSurvivalWave(1);
     setGameStartTime(Date.now());
     playSound("game_start");
-    announce(`Survival started. Wave 1: ${firstChallenge.description}`);
+    announce("Survival started.");
   }
 
   function startChaos() {
@@ -2916,6 +2981,7 @@ function WordPathGame({
       : pathWordStatus.state === "invalid" ? "invalid"
       : pathWordStatus.state === "used" || pathWordStatus.state === "nolink" ? "warn"
       : "neutral";
+  const survivalWordsLeft = survivalWordLimit !== null ? Math.max(0, survivalWordLimit - survivalWordsThisWave) : undefined;
   const canSubmit = path.length > 0 && (wordFromPath.length >= 3 || path.some(p => specialTiles[p.r]?.[p.c]?.type === "wild"));
   const timeLow = settings.mode === "time_attack" && timeAttackStarted && !gameOver && timeAttackTimeRemaining <= 10;
   const dailyPreview = isDailyMode && !gameOver && usedWords.length >= 1
@@ -3008,7 +3074,7 @@ function WordPathGame({
     <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 rounded-xl bg-background/70 p-4 text-center backdrop-blur-md">
       <p className="max-w-xs text-sm font-medium text-foreground">
         {settings.mode === "time_attack" && "60 seconds. Each word adds time and raises your speed multiplier."}
-        {settings.mode === "survival" && "Complete wave challenges. Run out of words and you lose a life."}
+        {settings.mode === "survival" && "Finish each wave's challenge within its word limit or time. Fail a wave and you lose a life."}
         {settings.mode === "chaos" && "The board reshuffles after every word. You have 15 moves."}
       </p>
       <Button
@@ -3315,10 +3381,10 @@ function WordPathGame({
               <LivesDisplay lives={survivalLives} maxLives={survivalMaxLives} shields={survivalShields} lifeFragments={survivalLifeFragments} />
               <SurvivalComboMeter comboState={survivalComboState} />
               {survivalBossWordRequired && survivalCurrentBoss && (
-                <BossWaveDisplay boss={survivalCurrentBoss} progress={survivalBossProgress} timeRemaining={survivalChallengeTimeRemaining} />
+                <BossWaveDisplay boss={survivalCurrentBoss} progress={survivalBossProgress} timeRemaining={survivalChallengeTimeRemaining} wordsLeft={survivalWordsLeft} />
               )}
               {!survivalBossWordRequired && survivalCurrentChallenge && (
-                <WaveChallengeDisplay challenge={survivalCurrentChallenge} progress={survivalChallengeProgress} timeRemaining={survivalChallengeTimeRemaining} />
+                <WaveChallengeDisplay challenge={survivalCurrentChallenge} progress={survivalChallengeProgress} timeRemaining={survivalChallengeTimeRemaining} wordsLeft={survivalWordsLeft} />
               )}
               <PowerUpsInventory activePowerUps={survivalActivePowerUps} inventoryPowerUps={survivalInventoryPowerUps} onActivate={handleActivatePowerUp} />
               <div className="text-xs text-foreground/75">
@@ -3540,22 +3606,13 @@ function WordPathGame({
                     }
                   }
 
+                  // The queued wave is set up once the shop has closed
                   setSurvivalShowShop(false);
-
-                  // Generate next wave challenge
-                  const nextChallenge = getRandomWaveChallenge(survivalWave);
-                  setSurvivalCurrentChallenge(nextChallenge);
-                  toast.info(`🌊 Wave ${survivalWave}: ${nextChallenge.description}`, { duration: 4000 });
                 } else {
                   toast.error('Not enough resources!');
                 }
               }}
-              onClose={() => {
-                setSurvivalShowShop(false);
-                const nextChallenge = getRandomWaveChallenge(survivalWave);
-                setSurvivalCurrentChallenge(nextChallenge);
-                toast.info(`🌊 Wave ${survivalWave}: ${nextChallenge.description}`, { duration: 4000 });
-              }}
+              onClose={() => setSurvivalShowShop(false)}
             />
           )}
 
@@ -3574,8 +3631,10 @@ function WordPathGame({
                   actualEffect.lives = Math.random() < 0.6 ? 1 : -1;
                   actualEffect.gamble = undefined;
                 } else if (option.effect.gamble === 'score_gambit') {
-                  // 50% chance to gain 500 points, 50% chance to lose 300 points
-                  actualEffect.score = Math.random() < 0.5 ? 500 : -300;
+                  // Stake 300 for 800: an even chance of +500 or -300, at the
+                  // wave's point scale (as the option's text shows)
+                  const scale = shopPriceScale(survivalPendingEvent.wave);
+                  actualEffect.score = (Math.random() < 0.5 ? 500 : -300) * scale;
                   actualEffect.gamble = undefined;
                 } else if (option.effect.mystery === 'mystery_box') {
                   // 50% chance for good outcome, 50% for bad
@@ -3584,16 +3643,25 @@ function WordPathGame({
                     actualEffect.lives = 1;
                   } else {
                     actualEffect.addStoneTiles = 2;
-                    actualEffect.score = -100;
+                    actualEffect.score = -100 * shopPriceScale(survivalPendingEvent.wave);
                   }
                   actualEffect.mystery = undefined;
                 }
 
+                // An event cannot take the last life: the run only ends on a
+                // failed wave. (Lives used to drop to zero here and play went on.)
+                if (actualEffect.lives && actualEffect.lives < 0 && survivalLives + actualEffect.lives < 1) {
+                  actualEffect.lives = survivalLives > 1 ? 1 - survivalLives : undefined;
+                }
+
                 const messages = applyEventEffect(actualEffect, {});
+                if (option.effect.lives && option.effect.lives < 0 && !actualEffect.lives) {
+                  messages.push("Your last life is safe from this one.");
+                }
 
                 // Apply effects
                 if (actualEffect.lives) {
-                  setSurvivalLives(prev => Math.max(0, Math.min(prev + actualEffect.lives, survivalMaxLives)));
+                  setSurvivalLives(prev => Math.max(1, Math.min(prev + actualEffect.lives, survivalMaxLives)));
                 }
                 if (actualEffect.score) {
                   setScore(prev => Math.max(0, prev + actualEffect.score));
@@ -3640,12 +3708,8 @@ function WordPathGame({
                 // Show messages
                 messages.forEach(msg => toast.info(msg));
 
+                // The queued wave is set up once the event has closed
                 setSurvivalPendingEvent(null);
-
-                // Generate next wave challenge
-                const nextChallenge = getRandomWaveChallenge(survivalWave);
-                setSurvivalCurrentChallenge(nextChallenge);
-                toast.info(`🌊 Wave ${survivalWave}: ${nextChallenge.description}`, { duration: 4000 });
               }}
             />
           )}

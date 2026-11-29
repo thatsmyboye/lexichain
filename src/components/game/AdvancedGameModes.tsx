@@ -68,14 +68,12 @@ const ADVANCED_MODES: AdvancedModeConfig[] = [{
   icon: <Flame className="h-6 w-6" />,
   difficulty: 'Expert',
   specialRules: [
-    'Dynamic wave challenges each round',
-    'Boss waves every 5 rounds with varied mechanics',
-    'Lives system with multiple recovery methods',
-    'Combo system with escalating rewards',
-    'Power-ups and strategic shop system',
-    'Random events with meaningful choices',
-    'Adaptive difficulty scaling',
-    'Meta-progression between runs'
+    'Each wave sets a challenge with a word limit or a clock',
+    'Fail a wave and you lose a life; the wave starts over',
+    'Boss wave every 5 waves, then a shop',
+    'Combos multiply your score and earn power-ups',
+    'Random events with a choice to make',
+    'Life fragments win lives back: three make a life',
   ],
   rewards: {
     scoreMultiplier: 1.8,

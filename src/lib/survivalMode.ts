@@ -320,6 +320,16 @@ export interface SurvivalState {
 // WAVE CHALLENGE CONFIGURATIONS
 // ============================================================================
 
+/** Points a score_target wave asks for, to be earned within its word limit. */
+export function scoreTargetFor(wave: number): number {
+  return Math.min(600 + wave * 120, 4200);
+}
+
+/** Points a point_threshold boss asks for, to be earned within its word limit. */
+export function bossPointsFor(wave: number): number {
+  return Math.min(1200 + wave * 150, 5500);
+}
+
 export const WAVE_CHALLENGES: Record<WaveChallengeType, (wave: number) => WaveChallenge> = {
   word_count: (wave) => ({
     type: 'word_count',
@@ -334,17 +344,21 @@ export const WAVE_CHALLENGES: Record<WaveChallengeType, (wave: number) => WaveCh
     minLength: Math.min(5 + Math.floor(wave / 5), 7)
   }),
 
+  // Tuned to real word scores: a short word is worth 100-250 points and a
+  // long one 500 or more, before the combo multiplier.
   score_target: (wave) => ({
     type: 'score_target',
-    description: `Earn ${50 + wave * 10} points this wave`,
-    target: 50 + wave * 10
+    description: `Earn ${scoreTargetFor(wave).toLocaleString()} points this wave`,
+    target: scoreTargetFor(wave)
   }),
 
+  // More words in less time as waves go on: 3 words in 48s at wave 2, up to
+  // 6 words in 30s from wave 24.
   speed_round: (wave) => ({
     type: 'speed_round',
-    description: `Find 3 words in ${Math.max(60 - wave * 2, 30)} seconds`,
-    target: 3,
-    timeLimit: Math.max(60 - wave * 2, 30)
+    description: `Find ${Math.min(3 + Math.floor(wave / 8), 6)} words in ${Math.max(50 - wave, 30)} seconds`,
+    target: Math.min(3 + Math.floor(wave / 8), 6),
+    timeLimit: Math.max(50 - wave, 30)
   }),
 
   vowel_hunt: (wave) => ({
@@ -412,26 +426,28 @@ export const BOSS_TYPES: Record<BossType, (wave: number) => BossWave> = {
 
   point_threshold: (wave) => ({
     type: 'point_threshold',
-    description: `Earn ${100 + wave * 15} points in this wave`,
-    requirement: 100 + wave * 15,
+    description: `Earn ${bossPointsFor(wave).toLocaleString()} points in this wave`,
+    requirement: bossPointsFor(wave),
     icon: '💎',
     color: 'text-blue-500'
   }),
 
   time_trial: (wave) => ({
     type: 'time_trial',
-    description: `Find 5 words in ${Math.max(60 - wave, 30)} seconds`,
+    description: `Find 5 words in ${Math.max(50 - wave, 30)} seconds`,
     requirement: 5,
-    timeLimit: Math.max(60 - wave, 30),
+    timeLimit: Math.max(50 - wave, 30),
     icon: '⚡',
     color: 'text-purple-500'
   }),
 
+  // stoneCount is how many Stone tiles land on the board when the boss
+  // starts. The game places fewer if that many would leave too few words.
   stone_gauntlet: (wave) => ({
     type: 'stone_gauntlet',
     description: 'Find 3 words on a heavily blocked board',
     requirement: 3,
-    stoneCount: Math.min(6 + Math.floor(wave / 5), 10),
+    stoneCount: wave < 15 ? 4 : 5,
     icon: '🗿',
     color: 'text-gray-500'
   }),
@@ -747,8 +763,10 @@ export function calculateDifficultyAdjustment(performance: PlayerPerformance, wa
 }
 
 export function shouldShowShop(wave: number): boolean {
-  // Shop appears every 5 waves after boss
-  return wave > 0 && wave % 5 === 0;
+  // The shop opens on the wave after each boss (waves 6, 11, 16, ...). Boss
+  // waves themselves start straight away, so a check on wave % 5 === 0 could
+  // never be reached.
+  return wave > 1 && wave % 5 === 1;
 }
 
 export function shouldTriggerEvent(wave: number): boolean {
