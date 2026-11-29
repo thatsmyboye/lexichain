@@ -13,6 +13,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { computeBenchmarksFromWordCount, computeBoardSpecificBenchmarks, computeDynamicBenchmarks, type Benchmarks } from "@/lib/benchmarks";
+import { medalTargetsFor } from "@/lib/medalTargets";
 import { analyzeBoardComposition } from "@/lib/boardAnalysis";
 import { ACHIEVEMENTS, type AchievementId } from "@/lib/achievements";
 import { supabase } from "@/integrations/supabase/client";
@@ -136,17 +137,6 @@ function reactionFor(points: number): string {
   if (points >= 200) return "Huge";
   if (points >= 100) return "Great";
   return "Nice";
-}
-
-function offsetBenchmarks(bms: Benchmarks, offset: number): Benchmarks {
-  if (!offset) return bms;
-  return {
-    ...bms,
-    bronze: bms.bronze + offset,
-    silver: bms.silver + offset,
-    gold: bms.gold + offset,
-    platinum: bms.platinum + offset,
-  };
 }
 
 // Letters a path spells, respecting Ghost (no letter) and Mirror (repeat)
@@ -950,6 +940,12 @@ function WordPathGame({
   // ---------------------------------------------------------------------------
 
   const isDailyMode = settings.mode === "daily" || settings.mode === "daily_5x5";
+  // The thresholds medals are judged against: the board's benchmark record
+  // with this mode's targets, or null in modes that award no medals (Zen,
+  // Survival, Endless, Puzzle). See src/lib/medalTargets.ts.
+  const modeMedalTargets = medalTargetsFor(settings.mode);
+  const medalBenchmarks: Benchmarks | null = benchmarks && modeMedalTargets ? { ...benchmarks, ...modeMedalTargets } : null;
+
   const isBoardLocked = !gameOver && (
     (settings.mode === "time_attack" && !timeAttackStarted) ||
     (settings.mode === "survival" && !survivalStarted) ||
@@ -1208,9 +1204,9 @@ function WordPathGame({
     setStamp({ id: Date.now(), label: beatBest ? "New best!" : reactionFor(gain), points: gain });
     playSound("word_complete");
     haptic("valid");
-    const prevGrade = gradeForScore(prevScore, benchmarks);
-    const newGrade = gradeForScore(finalScore, benchmarks);
-    const tierUp = settings.mode !== "endless" && settings.mode !== "puzzle" && GRADE_RANK[newGrade] > GRADE_RANK[prevGrade];
+    const prevGrade = gradeForScore(prevScore, medalBenchmarks);
+    const newGrade = gradeForScore(finalScore, medalBenchmarks);
+    const tierUp = GRADE_RANK[newGrade] > GRADE_RANK[prevGrade];
     if (tierUp) {
       setTimeout(() => playSound("tier_up"), 250);
       haptic("tierUp");
@@ -1492,9 +1488,8 @@ function WordPathGame({
     }
   }
 
-  // Fresh solvable board for modes that carry score across boards. Tier
-  // thresholds are recomputed for the new board and offset by the carried
-  // score so the medal track measures progress on this board.
+  // Fresh solvable board for modes that carry score across boards. Medal
+  // targets belong to the mode (see medalBenchmarks), so they do not move.
   function refreshBoard(carriedScore: number) {
     if (!dict || !sorted) return;
     const newBoard = generateSolvableBoard(size, dict, sorted);
@@ -1504,7 +1499,7 @@ function WordPathGame({
     setUsedWords([]);
     setLastWordTiles(new Set());
     setStreak(0);
-    setBenchmarks(offsetBenchmarks(computeBenchmarksFromWordCount(probe.words.size, K_MIN_WORDS), carriedScore));
+    setBenchmarks(computeBenchmarksFromWordCount(probe.words.size, K_MIN_WORDS));
     setDiscoverableCount(probe.words.size);
     roundBoardRef.current = newBoard.map(row => [...row]);
     setZenUndoStack([]);
@@ -1622,16 +1617,16 @@ function WordPathGame({
     let finalScore = opts.finalScore;
     // Clutch Finish: the final word of the round lifted you into a new tier
     if (
-      opts.prevScore !== undefined && benchmarks && !unlocked.has("clutch") &&
-      GRADE_RANK[gradeForScore(finalScore, benchmarks)] > GRADE_RANK[gradeForScore(opts.prevScore, benchmarks)]
+      opts.prevScore !== undefined && medalBenchmarks && !unlocked.has("clutch") &&
+      GRADE_RANK[gradeForScore(finalScore, medalBenchmarks)] > GRADE_RANK[gradeForScore(opts.prevScore, medalBenchmarks)]
     ) {
       finalScore += ACHIEVEMENTS.clutch.scoreBonus;
       setUnlocked(prev => new Set([...prev, "clutch" as AchievementId]));
       roundFirstTrophiesRef.current.push(...recordTrophies(["clutch"]));
       toast.success(`💎 ${ACHIEVEMENTS.clutch.label} (+${ACHIEVEMENTS.clutch.scoreBonus} pts)`);
     }
-    const showGrade = opts.showGrade ?? (!!benchmarks && settings.mode !== "endless" && settings.mode !== "puzzle");
-    const grade = showGrade ? gradeForScore(finalScore, benchmarks) : "None";
+    const showGrade = (opts.showGrade ?? true) && !!medalBenchmarks;
+    const grade = showGrade ? gradeForScore(finalScore, medalBenchmarks) : "None";
 
     setScore(finalScore);
     setFinalGrade(grade);
@@ -2930,7 +2925,7 @@ function WordPathGame({
   const modeLabel = MODE_LABELS[settings.mode] ?? "Classic";
 
   function shareResult() {
-    const grade = finalGrade !== "None" ? finalGrade : gradeForScore(score, benchmarks);
+    const grade = finalGrade !== "None" ? finalGrade : gradeForScore(score, medalBenchmarks);
     const extra =
       settings.mode === "survival" ? `🌊 Wave ${survivalWave}`
         : settings.mode === "endless" ? `∞ Level ${endlessDifficulty}`
@@ -2941,7 +2936,7 @@ function WordPathGame({
   }
 
   function shareResultImage() {
-    const grade = finalGrade !== "None" ? finalGrade : gradeForScore(score, benchmarks);
+    const grade = finalGrade !== "None" ? finalGrade : gradeForScore(score, medalBenchmarks);
     const extra =
       settings.mode === "survival" ? `Wave ${survivalWave}`
         : settings.mode === "endless" ? `Level ${endlessDifficulty}`
@@ -3268,8 +3263,8 @@ function WordPathGame({
       <GameHud
         className="sticky top-[calc(env(safe-area-inset-top,0px)+0.25rem)] z-30 mb-3 landscape-phone:static landscape-phone:order-1 landscape-phone:mb-0 landscape-phone:flex-1"
         score={score}
-        benchmarks={benchmarks}
-        showTrack={settings.mode !== "endless" && settings.mode !== "puzzle"}
+        benchmarks={medalBenchmarks}
+        showTrack={!!medalBenchmarks}
         stat={hudStat}
         best={getPersonalBest(settings.mode)?.score ?? null}
       />
@@ -3292,7 +3287,7 @@ function WordPathGame({
               size={size}
               skin={skin}
               score={score}
-              benchmarks={benchmarks}
+              benchmarks={medalBenchmarks}
               isInitializing={isInitializing}
               shakeKey={shakeKey}
               stamp={stamp}
@@ -3440,15 +3435,15 @@ function WordPathGame({
           )}
 
           {/* Tier thresholds (the HUD shows progress; this lists exact targets) */}
-          {benchmarks && settings.mode !== "endless" && settings.mode !== "puzzle" && (
+          {medalBenchmarks && (
             <Card className="p-3">
               <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-foreground/75">Medal targets</h2>
               <ul className="grid grid-cols-2 gap-1.5 text-xs">
                 {([
-                  ["Bronze", benchmarks.bronze],
-                  ["Silver", benchmarks.silver],
-                  ["Gold", benchmarks.gold],
-                  ["Platinum", benchmarks.platinum],
+                  ["Bronze", medalBenchmarks.bronze],
+                  ["Silver", medalBenchmarks.silver],
+                  ["Gold", medalBenchmarks.gold],
+                  ["Platinum", medalBenchmarks.platinum],
                 ] as const).map(([name, target]) => {
                   const reached = score >= target;
                   return (
