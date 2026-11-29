@@ -8,7 +8,7 @@ const APP_ID = "com.bantondigital.lexichain";
 const APP_NAME = "Lexichain";
 // The marketing version shown in the stores. Build numbers are managed by EAS
 // (see eas.json: appVersionSource "remote", autoIncrement on production).
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.1.0";
 // The Expo project this app builds under (from `eas init`). EAS builds and
 // updates read it from extra.eas. Set EAS_PROJECT_ID to build under another.
 const EAS_PROJECT_ID = process.env.EAS_PROJECT_ID || "df919bb8-c6ac-4cf9-a7c7-51c559cfc223";
