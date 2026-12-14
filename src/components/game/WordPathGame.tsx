@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { computeBenchmarksFromWordCount, computeBoardSpecificBenchmarks, computeDynamicBenchmarks, type Benchmarks } from "@/lib/benchmarks";
 import { medalTargetsFor } from "@/lib/medalTargets";
+import { currentPlayStreak, recordPlayDay } from "@/lib/playStreak";
 import { analyzeBoardComposition } from "@/lib/boardAnalysis";
 import { ACHIEVEMENTS, type AchievementId } from "@/lib/achievements";
 import { supabase } from "@/integrations/supabase/client";
@@ -100,7 +101,7 @@ import {
   applyFreezeSpawnEffect, applyMagnetSpawnEffect, checkAndAwardAchievements,
   MAGNET_WILD_EXPIRY_TURNS, pickMagnetWildTarget,
   computeScoreBreakdown, constrainedRandomLetter, findPlayableWords,
-  generateSolvableBoard, getDailyMovesLimit, getDailySeed, gradeForScore,
+  averageOverlap, generateSolvableBoard, getDailyMovesLimit, getDailySeed, gradeForScore,
   handleBombBlast, handleShuffleTiles, handleXFactorTiles, isEnhancedPowerupsEnabled,
   keyOf, makeBoard, neighbors, probeGrid, processDecaySpread,
   seedRandom, validateAndFixQUAdjacency, within,
@@ -161,12 +162,15 @@ function WordPathGame({
   onBackToTitle,
   onBackToAdvancedModes,
   initialMode = "classic",
-  initialPuzzleId
+  initialPuzzleId,
+  loginStreakDays
 }: {
   onBackToTitle?: () => void;
   onBackToAdvancedModes?: () => void;
   initialMode?: "classic" | "daily" | "daily_5x5" | "practice" | "time_attack" | "endless" | "puzzle" | "survival" | "zen" | "chaos";
   initialPuzzleId?: string;
+  /** The signed-in player's login streak, for the share card. */
+  loginStreakDays?: number | null;
 }) {
   const [user, setUser] = useState<User | null>(null);
   const [gameStartTime, setGameStartTime] = useState<number>(Date.now());
@@ -1631,6 +1635,7 @@ function WordPathGame({
     setScore(finalScore);
     setFinalGrade(grade);
     setGameOver(true);
+    recordPlayDay();
     clearPath();
     setHintTiles(new Set());
 
@@ -2948,15 +2953,15 @@ function WordPathGame({
       dateLabel: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
       score,
       grade: grade.toLowerCase() as ShareGrade,
-      wordsFound: usedWords.length,
+      avgOverlap: averageOverlap(usedWords),
       bestWord: best ?? undefined,
       // Daily boards are shared by everyone, so don't reveal the best word
       isDaily: isDailyMode,
       wave: settings.mode === "survival" ? survivalWave : undefined,
       level: settings.mode === "endless" ? endlessDifficulty : undefined,
-      modeStat: isDailyMode
-        ? { label: "Moves", value: `${Math.min(movesUsed, settings.dailyMovesLimit)}/${settings.dailyMovesLimit}` }
-        : undefined,
+      // Days played in a row: this device's record, or the account's login
+      // streak when that is longer
+      streakDays: Math.max(currentPlayStreak(), loginStreakDays ?? 0),
       isNewBest: results?.personalBest?.isNew ?? false,
       theme: resolvedTheme === "dark" ? "dark" : "light",
     }, {

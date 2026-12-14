@@ -21,6 +21,8 @@ export type ScoreBreakdown = {
   rarity: { sum: number; ultraCount: number; bonus: number };
   linkBonus: number;
   linkMultiplier: number;
+  /** Tiles this word reused from the previous word. Absent on words scored before it was recorded. */
+  sharedTiles?: number;
   lengthBonus: number;
   timeBonus: number;
   multipliers: {

@@ -11,7 +11,7 @@ import { useNavigate } from "react-router-dom";
 // The address players write to about their data. Both stores expect one; the
 // contact section is hidden if this is ever emptied.
 const PRIVACY_CONTACT_EMAIL = "paul@banton-digital.com";
-const LAST_UPDATED = "November 24, 2026";
+const LAST_UPDATED = "December 14, 2026";
 
 export default function PrivacyPage() {
   const navigate = useNavigate();
@@ -37,8 +37,8 @@ export default function PrivacyPage() {
 
           <h2>Playing without an account</h2>
           <p>
-            You can play every mode without signing up. Your settings, trophies, personal bests and
-            daily-puzzle progress are stored only on your device (in the browser's or app's local
+            You can play every mode without signing up. Your settings, trophies, personal bests,
+            daily-puzzle progress and the days you played (for your streak) are stored only on your device (in the browser's or app's local
             storage). They are not sent to us. Clearing the app's data or uninstalling it removes them.
           </p>
 
