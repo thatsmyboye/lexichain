@@ -1,7 +1,9 @@
 // Renders a shareable PNG of a finished round: the medal, the score, and
 // three stats, in portrait (1080x1350) or landscape (1200x630), light or
-// dark. Daily boards are the same for everyone, so a daily card shows the
-// best word's length, not the word.
+// dark. The stats are the average overlap between words, the best word, and
+// the player's day streak (Survival shows its wave and Endless its level in
+// place of the streak). Daily boards are the same for everyone, so a daily
+// card shows the best word's length, not the word.
 //
 // The logo (src/assets/brand/, a copy of docs/brand/) and the medals
 // (src/assets/medals/) come from the bundle. If one fails to load the card
@@ -23,12 +25,18 @@ export interface ShareCardData {
   dateLabel?: string;
   score: number;
   grade: ShareGrade;
-  wordsFound: number;
+  /**
+   * Average tiles each word reused from the word before it (see
+   * averageOverlap in wordPathEngine). Null or omitted when fewer than two
+   * words were played.
+   */
+  avgOverlap?: number | null;
   bestWord?: { word: string; score: number };
   /** Hides the best word text ("5 LETTERS" / "+312") to prevent daily spoilers. */
   isDaily?: boolean;
-  /** Live mode metric shown in the 3rd stat tile (replaces Streak). */
-  movesUsed?: number;
+  /** Days played in a row, shown in the 3rd stat tile. Omit or pass 0 to leave it out. */
+  streakDays?: number;
+  /** Mode metric shown in the 3rd stat tile in place of the streak. */
   wave?: number;
   level?: number;
   /** Optional explicit override for the 3rd stat tile (e.g. { label: "Moves", value: "12" }). */
@@ -252,8 +260,15 @@ function resolveThirdStat(data: ShareCardData): { label: string; value: string; 
   if (data.modeStat) return data.modeStat;
   if (data.wave !== undefined) return { label: "Wave", value: String(data.wave) };
   if (data.level !== undefined) return { label: "Level", value: String(data.level) };
-  if (data.movesUsed !== undefined) return { label: "Moves", value: String(data.movesUsed) };
+  if (data.streakDays && data.streakDays > 0) {
+    return { label: "Streak", value: data.streakDays.toLocaleString(), sub: data.streakDays === 1 ? "DAY" : "DAYS IN A ROW" };
+  }
   return { label: "Grade", value: GRADE_META[data.grade].label };
+}
+
+function resolveOverlapStat(data: ShareCardData): { value: string; sub?: string } {
+  if (data.avgOverlap === null || data.avgOverlap === undefined) return { value: "—" };
+  return { value: data.avgOverlap.toFixed(1), sub: "TILES PER WORD" };
 }
 
 function resolveBestWordStat(data: ShareCardData): { value: string; sub?: string } {
@@ -380,6 +395,7 @@ export async function renderShareCard(data: ShareCardData): Promise<Blob> {
   ctx.stroke();
 
   const headerPill = data.dateLabel ? `${data.modeLabel}  ·  ${data.dateLabel}` : data.modeLabel;
+  const overlapStat = resolveOverlapStat(data);
   const bestWordStat = resolveBestWordStat(data);
   const thirdStat = resolveThirdStat(data);
   const gradeLine = data.isNewBest ? `${gradeMeta.label}  ·  NEW BEST` : gradeMeta.label;
@@ -436,14 +452,14 @@ export async function renderShareCard(data: ShareCardData): Promise<Blob> {
     ctx.fillStyle = palette.muted;
     ctx.fillText("POINTS", W / 2, 904);
 
-    // 3 chamfered stat tiles: Words | Best Word | Moves/Wave/Level
+    // 3 chamfered stat tiles: Avg Overlap | Best Word | Streak/Wave/Level
     const statY = 980;
     const statH = 172;
     const statGap = 22;
     const marginX = 68;
     const statW = (W - marginX * 2 - statGap * 2) / 3;
 
-    drawStatTile(ctx, marginX, statY, statW, statH, "Words", data.wordsFound.toLocaleString(), undefined, palette);
+    drawStatTile(ctx, marginX, statY, statW, statH, "Avg Overlap", overlapStat.value, overlapStat.sub, palette);
     drawStatTile(ctx, marginX + statW + statGap, statY, statW, statH, "Best Word", bestWordStat.value, bestWordStat.sub, palette);
     drawStatTile(ctx, marginX + (statW + statGap) * 2, statY, statW, statH, thirdStat.label, thirdStat.value, thirdStat.sub, palette);
 
@@ -495,7 +511,7 @@ export async function renderShareCard(data: ShareCardData): Promise<Blob> {
     const statGap = 18;
     const statW = (colW - statGap * 2) / 3; // 220px each
 
-    drawStatTile(ctx, colX, statY, statW, statH, "Words", data.wordsFound.toLocaleString(), undefined, palette);
+    drawStatTile(ctx, colX, statY, statW, statH, "Avg Overlap", overlapStat.value, overlapStat.sub, palette);
     drawStatTile(ctx, colX + statW + statGap, statY, statW, statH, "Best Word", bestWordStat.value, bestWordStat.sub, palette);
     drawStatTile(ctx, colX + (statW + statGap) * 2, statY, statW, statH, thirdStat.label, thirdStat.value, thirdStat.sub, palette);
 

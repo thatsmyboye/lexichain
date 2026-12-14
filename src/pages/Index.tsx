@@ -256,7 +256,7 @@ const Index = () => {
         <Suspense fallback={<div className="flex items-center justify-center py-20">
             <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-brand-500"></div>
           </div>}>
-          <WordPathGame onBackToTitle={handleBackToTitle} onBackToAdvancedModes={selectedAdvancedMode ? handleBackToAdvancedModes : undefined} initialMode={selectedMode} initialPuzzleId={selectedPuzzleId || undefined} />
+          <WordPathGame onBackToTitle={handleBackToTitle} onBackToAdvancedModes={selectedAdvancedMode ? handleBackToAdvancedModes : undefined} initialMode={selectedMode} initialPuzzleId={selectedPuzzleId || undefined} loginStreakDays={streakData?.currentStreak} />
         </Suspense>
       </main>;
   }

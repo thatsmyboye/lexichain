@@ -275,6 +275,8 @@ export type ScoreBreakdown = {
   };
   linkBonus: number;
   linkMultiplier: number;
+  /** Tiles this word reused from the previous word. Absent on words scored before it was recorded. */
+  sharedTiles?: number;
   lengthBonus: number;
   multipliers: {
     tileMultiplier: number;
@@ -285,6 +287,31 @@ export type ScoreBreakdown = {
   totalBeforeMultipliers: number;
   total: number;
 };
+
+/**
+ * Tiles a scored word shared with the word before it. Words saved before
+ * `sharedTiles` was recorded (a Daily in progress across an update) are read
+ * back from the link multiplier, which is 1 + 0.15s / (1 + 0.05s).
+ */
+export function sharedTilesOf(breakdown: Pick<ScoreBreakdown, "linkMultiplier" | "sharedTiles"> | undefined): number {
+  if (!breakdown) return 0;
+  if (typeof breakdown.sharedTiles === "number") return breakdown.sharedTiles;
+  const extra = breakdown.linkMultiplier - 1;
+  if (!(extra > 0)) return 0;
+  return Math.max(0, Math.round(extra / (0.15 - 0.05 * extra)));
+}
+
+/**
+ * Average number of tiles each word reused from the word before it: how
+ * tightly the chain was linked. The first word has nothing to link to, so it
+ * is left out. Null when fewer than two words were played.
+ */
+export function averageOverlap(words: Array<{ breakdown?: Pick<ScoreBreakdown, "linkMultiplier" | "sharedTiles"> }>): number | null {
+  if (words.length < 2) return null;
+  const linked = words.slice(1);
+  return linked.reduce((sum, w) => sum + sharedTilesOf(w.breakdown), 0) / linked.length;
+}
+
 // Multiplier cap removed - multipliers can now stack without limit
 export function computeScoreBreakdown(params: {
   actualWord: string;
@@ -398,6 +425,7 @@ export function computeScoreBreakdown(params: {
     },
     linkBonus,
     linkMultiplier,
+    sharedTiles: sharedTilesCount,
     lengthBonus,
     multipliers: {
       tileMultiplier,
