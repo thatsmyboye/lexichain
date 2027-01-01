@@ -2469,20 +2469,23 @@ function WordPathGame({
     if (g.dragged) clearPath();
   }
 
-  // Find a path spelling `typed`, preferring one that extends the current
-  // path, then one that satisfies the chain rule.
+  // Find a path spelling `typed`. Real letters come before Wild tiles: a Wild
+  // is only used when the word can't be spelled without it, and then as few
+  // as possible. Among paths with the same number of Wilds, one that extends
+  // the current path wins, then one that satisfies the chain rule.
   function findPathForTyped(typed: string): Pos[] | null {
     if (!board) return null;
     const N = board.length;
-    const matches = (pos: Pos, ch: string, prev: string | undefined) => {
+    const isWild = (pos: Pos) => specialTiles[pos.r][pos.c].type === "wild";
+    const matches = (pos: Pos, ch: string, prev: string | undefined, wildsLeft: number) => {
       const type = specialTiles[pos.r][pos.c].type;
       if (type === "stone" || type === "ghost") return false;
-      if (type === "wild") return true;
+      if (type === "wild") return wildsLeft > 0;
       if (type === "mirror") return prev === ch;
       return board[pos.r][pos.c].toLowerCase() === ch;
     };
     let fallback: Pos[] | null = null;
-    const search = (prefix: Pos[], depth: number): Pos[] | null => {
+    const search = (prefix: Pos[], depth: number, wildsLeft: number): Pos[] | null => {
       if (depth === typed.length) {
         if (lastWordTiles.size === 0 || prefix.some(p => lastWordTiles.has(keyOf(p)))) return prefix;
         if (!fallback) fallback = prefix;
@@ -2494,19 +2497,26 @@ function WordPathGame({
           const pos = { r, c };
           if (last && !neighbors(last, pos)) continue;
           if (prefix.some(p => samePos(p, pos))) continue;
-          if (!matches(pos, typed[depth], typed[depth - 1])) continue;
-          const found = search([...prefix, pos], depth + 1);
+          if (!matches(pos, typed[depth], typed[depth - 1], wildsLeft)) continue;
+          const found = search([...prefix, pos], depth + 1, wildsLeft - (isWild(pos) ? 1 : 0));
           if (found) return found;
         }
       }
       return null;
     };
     const current = pathRef.current;
-    if (typedRef.current && current.length === typed.length - 1) {
-      const extended = search(current, current.length);
-      if (extended) return extended;
+    const canExtend = !!typedRef.current && current.length === typed.length - 1;
+    const wildsInCurrent = current.filter(isWild).length;
+    const wildsOnBoard = specialTiles.flat().filter(tile => tile.type === "wild").length;
+    for (let maxWilds = 0; maxWilds <= wildsOnBoard; maxWilds++) {
+      if (canExtend && wildsInCurrent <= maxWilds) {
+        const extended = search(current, current.length, maxWilds - wildsInCurrent);
+        if (extended) return extended;
+      }
+      const found = search([], 0, maxWilds);
+      if (found) return found;
     }
-    return search([], 0) ?? fallback;
+    return fallback;
   }
 
   function typeLetter(ch: string) {
@@ -2984,7 +2994,9 @@ function WordPathGame({
   const survivalWordsLeft = survivalWordLimit !== null ? Math.max(0, survivalWordLimit - survivalWordsThisWave) : undefined;
   const canSubmit = path.length > 0 && (wordFromPath.length >= 3 || path.some(p => specialTiles[p.r]?.[p.c]?.type === "wild"));
   const timeLow = settings.mode === "time_attack" && timeAttackStarted && !gameOver && timeAttackTimeRemaining <= 10;
-  const dailyPreview = isDailyMode && !gameOver && usedWords.length >= 1
+  // Tiles that land after the next word. On the last move there is no turn
+  // left to play them, so nothing is shown.
+  const dailyPreview = isDailyMode && !gameOver && usedWords.length >= 1 && movesUsed < settings.dailyMovesLimit - 1
     ? previewNextSpecialTiles(usedWords.length, settings.mode === "daily_5x5" ? getDailySeed() + "-5x5" : getDailySeed(), size, specialTiles)
     : [];
 
@@ -3146,13 +3158,22 @@ function WordPathGame({
           >
             <div className="text-center" aria-hidden="true">
               <div className="text-lg font-mono bg-muted p-2 rounded tracking-widest">
-                {pendingWildPath?.map((p, i) => {
-                  const tile = specialTiles[p.r][p.c];
-                  if (tile.type === "ghost") return null;
-                  const isWild = tile.type === "wild";
-                  const letter = isWild ? (wildTileInputs.get(`${p.r}-${p.c}`) || "?").toUpperCase() : board?.[p.r][p.c];
-                  return <span key={i} className={isWild ? "text-purple-700 dark:text-purple-300 font-bold underline" : ""}>{letter}</span>;
-                })}
+                {(() => {
+                  // The word as it will be played: a Ghost adds no letter and
+                  // a Mirror repeats the letter before it (see handleWildSubmit).
+                  let previous = "";
+                  return pendingWildPath?.map((p, i) => {
+                    const tile = specialTiles[p.r][p.c];
+                    if (tile.type === "ghost") return null;
+                    const isWild = tile.type === "wild";
+                    if (tile.type === "mirror" && !previous) return null;
+                    const letter = isWild ? (wildTileInputs.get(`${p.r}-${p.c}`) || "?").toUpperCase()
+                      : tile.type === "mirror" ? previous
+                      : board?.[p.r][p.c] ?? "";
+                    previous = letter;
+                    return <span key={i} className={isWild ? "text-purple-700 dark:text-purple-300 font-bold underline" : ""}>{letter}</span>;
+                  });
+                })()}
               </div>
             </div>
             <div className="space-y-2">
