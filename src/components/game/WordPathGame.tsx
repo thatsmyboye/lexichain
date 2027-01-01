@@ -1097,8 +1097,12 @@ function WordPathGame({
     // 1. Wild letters become permanent letters on the board
     let trackedBoard = board.map(row => [...row]);
     let trackedSpecialTiles = specialTiles.map(row => row.map(tile => ({ ...tile })));
+    // The tiles whose letters the player just chose. Decay and a newly landed
+    // Magnet leave them alone this turn, so the board shows what was played.
+    const chosenLetterTiles = new Set<string>();
     if (wildUsed) {
       const wildcardPositions = wildPositionsOf(wordPath);
+      wildcardPositions.forEach(pos => chosenLetterTiles.add(keyOf(pos)));
       wildcardPositions.forEach((pos, i) => {
         if (wildLetters[i]) trackedBoard[pos.r][pos.c] = wildLetters[i].toUpperCase();
       });
@@ -1158,7 +1162,7 @@ function WordPathGame({
     });
 
     // Decay spreads in every mode where Decay tiles can appear (incl. daily)
-    const decayResult = processDecaySpread(newSpecialTiles, trackedBoard, size, effectRng);
+    const decayResult = processDecaySpread(newSpecialTiles, trackedBoard, size, effectRng, chosenLetterTiles);
     newSpecialTiles = decayResult.tiles;
     trackedBoard = decayResult.board;
 
@@ -1234,7 +1238,7 @@ function WordPathGame({
     let newWildPositions: string[] = [];
     const spawned: string[] = [];
     if (isDailyMode) {
-      const result = introduceSeededSpecialTiles(newSpecialTiles, trackedBoard, turnNumber, size, dailySeedForMode);
+      const result = introduceSeededSpecialTiles(newSpecialTiles, trackedBoard, turnNumber, size, dailySeedForMode, chosenLetterTiles);
       newSpecialTiles = result.tiles;
       trackedBoard = result.board;
       newWildPositions = result.newWildPositions;
@@ -1256,7 +1260,7 @@ function WordPathGame({
         spawned.push(`${specialTile.type} at row ${pos.r + 1} column ${pos.c + 1}`);
         if (specialTile.type === "wild") newWildPositions.push(keyOf(pos));
         if (specialTile.type === "magnet") {
-          const pull = applyMagnetSpawnEffect(pos, trackedBoard, newSpecialTiles, size);
+          const pull = applyMagnetSpawnEffect(pos, trackedBoard, newSpecialTiles, size, Math.random, chosenLetterTiles);
           trackedBoard = pull.board;
           newSpecialTiles[pos.r][pos.c] = { ...newSpecialTiles[pos.r][pos.c], drawn: pull.drawn };
         }
@@ -1827,7 +1831,8 @@ function WordPathGame({
     currentBoard: string[][],
     wordCount: number,
     gridSize: number,
-    dailySeed: string
+    dailySeed: string,
+    keepLetters?: Set<string>
   ): { tiles: SpecialTile[][], board: string[][], newWildPositions: string[], spawned: string[] } {
     let updatedSpecialTiles = currentSpecialTiles.map(row => [...row]);
     let updatedBoard = currentBoard;
@@ -1864,7 +1869,7 @@ function WordPathGame({
       spawned.push(`${specialTile.type} at row ${pos.r + 1} column ${pos.c + 1}`);
       if (specialTile.type === "wild") newWildPositions.push(keyOf(pos));
       if (specialTile.type === "magnet") {
-        const pull = applyMagnetSpawnEffect(pos, updatedBoard, updatedSpecialTiles, gridSize, tileRng);
+        const pull = applyMagnetSpawnEffect(pos, updatedBoard, updatedSpecialTiles, gridSize, tileRng, keepLetters);
         updatedBoard = pull.board;
         updatedSpecialTiles[pos.r][pos.c] = { ...updatedSpecialTiles[pos.r][pos.c], drawn: pull.drawn };
       }
