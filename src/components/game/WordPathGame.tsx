@@ -59,7 +59,8 @@ import {
   POWER_UPS,
   WAVE_CHALLENGES,
   shouldShowShop,
-  shouldTriggerEvent
+  shouldTriggerEvent,
+  calculateComboMultiplier
 } from "@/lib/survivalMode";
 import {
   validateWaveChallenge,
@@ -2983,6 +2984,28 @@ function WordPathGame({
       : "neutral";
   const survivalWordsLeft = survivalWordLimit !== null ? Math.max(0, survivalWordLimit - survivalWordsThisWave) : undefined;
   const canSubmit = path.length > 0 && (wordFromPath.length >= 3 || path.some(p => specialTiles[p.r]?.[p.c]?.type === "wild"));
+  // What the traced word would score if it were played now: the same formula
+  // commitWord uses, so the number matches the points awarded (trophy bonuses
+  // come on top). A word through a Wild tile has no score until its letter is
+  // chosen.
+  const pathScorePreview = (() => {
+    if (!board || gameOver || wordFromPath.length < 3) return null;
+    if (path.some(p => specialTiles[p.r]?.[p.c]?.type === "wild")) return null;
+    const total = computeScoreBreakdown({
+      actualWord: wordFromPath,
+      wordPath: path,
+      board,
+      specialTiles,
+      lastWordTiles,
+      streak,
+      mode: settings.mode,
+      timeAttackSpeedMultiplier,
+      baseMode: "hybrid"
+    }).total;
+    if (settings.mode !== "survival" || !survivalStarted) return total;
+    const comboBoost = survivalActivePowerUps.some(ap => ap.powerUp.type === "combo_boost") ? 3 : 1;
+    return Math.floor(total * calculateComboMultiplier(survivalComboState.currentCombo + 1) * survivalPointsMultiplier * comboBoost);
+  })();
   const timeLow = settings.mode === "time_attack" && timeAttackStarted && !gameOver && timeAttackTimeRemaining <= 10;
   const dailyPreview = isDailyMode && !gameOver && usedWords.length >= 1
     ? previewNextSpecialTiles(usedWords.length, settings.mode === "daily_5x5" ? getDailySeed() + "-5x5" : getDailySeed(), size, specialTiles)
@@ -3312,7 +3335,8 @@ function WordPathGame({
                 <div className={`truncate text-lg font-bold tracking-wide ${displayWordFromPath ? "font-display" : ""}`} aria-hidden="true">
                   {displayWordFromPath || <span className="text-sm font-medium text-foreground/70">{usedWords.length ? <>Reuse a <ChainMark className="inline-block align-[-2px]" /> tile</> : "Start a chain"}</span>}
                 </div>
-                <div role="status" aria-live="polite" className="truncate text-xs font-semibold">
+                <div className="flex items-baseline gap-2 overflow-hidden text-xs font-semibold">
+                <div role="status" aria-live="polite" className="min-w-0 flex-1 truncate">
                   {feedback ? (
                     <span className="text-[hsl(var(--bad))]">✗ {feedback}</span>
                   ) : pathWordStatus ? (
@@ -3325,10 +3349,23 @@ function WordPathGame({
                       <span className="sr-only">{displayWordFromPath}: </span>
                       {pathWordStatus.state === "valid" ? "✓ " : pathWordStatus.state === "invalid" ? "✗ " : ""}
                       {pathWordStatus.label}
+                      {pathWordStatus.state === "valid" && pathScorePreview !== null && <span className="sr-only">, {pathScorePreview} points</span>}
                     </span>
                   ) : (
                     <span className="text-foreground/70">Drag, tap, or type</span>
                   )}
+                </div>
+                {/* What the traced word is worth. It never wraps or shrinks: the
+                    status text beside it gives way instead. */}
+                {!feedback && pathScorePreview !== null && (
+                  <span
+                    aria-hidden="true"
+                    data-word-score
+                    className={`shrink-0 whitespace-nowrap font-display-num tabular-nums ${pathWordStatus?.state === "valid" ? "text-[hsl(var(--ok))]" : "text-foreground/60"}`}
+                  >
+                    +{pathScorePreview.toLocaleString("en-US")}
+                  </span>
+                )}
                 </div>
               </div>
               {settings.mode === "zen" && (
