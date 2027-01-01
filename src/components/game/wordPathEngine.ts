@@ -851,18 +851,21 @@ export function handleXFactorTiles(
 }
 
 // Magnet spawn effect: orthogonal neighbors that are plain, non-vowel tiles get
-// a random vowel. `drawn` lists the tiles that changed, so the Magnet can turn
+// a random vowel. Tiles in `keepLetters` are left alone: the letters a player
+// just chose for Wild tiles must still be there when the turn ends. `drawn` lists the tiles that changed, so the Magnet can turn
 // one of them Wild when it is played (see pickMagnetWildTarget).
 export function applyMagnetSpawnEffect(
   pos: Pos,
   board: string[][],
   specialTiles: SpecialTile[][],
   size: number,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  keepLetters?: Set<string>
 ): { board: string[][]; drawn: Pos[] } {
   const newBoard = board.map(row => [...row]);
   const drawn: Pos[] = [];
   for (const adj of orthogonalNeighbors(pos, size)) {
+    if (keepLetters?.has(keyOf(adj))) continue;
     if (specialTiles[adj.r][adj.c].type === null) {
       const currentLetter = newBoard[adj.r][adj.c];
       if (!MAGNET_VOWELS.includes(currentLetter.toUpperCase())) {
@@ -931,12 +934,14 @@ export function applyFreezeSpawnEffect(
   return newTiles;
 }
 
-// Process Decay spread during the expiry/tick phase
+// Process Decay spread during the expiry/tick phase. Decay never spreads onto
+// a tile in `keepLetters` (see applyMagnetSpawnEffect).
 export function processDecaySpread(
   specialTiles: SpecialTile[][],
   board: string[][],
   size: number,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  keepLetters?: Set<string>
 ): { tiles: SpecialTile[][], board: string[][] } {
   const newTiles = specialTiles.map(row => row.map(t => ({ ...t })));
   const newBoard = board.map(row => [...row]);
@@ -951,7 +956,7 @@ export function processDecaySpread(
             { r: r + 1, c: c },
             { r: r, c: c - 1 },
             { r: r, c: c + 1 },
-          ].filter(p => within(p.r, p.c, size) && newTiles[p.r][p.c].type === null && !newTiles[p.r][p.c].frozen);
+          ].filter(p => within(p.r, p.c, size) && newTiles[p.r][p.c].type === null && !newTiles[p.r][p.c].frozen && !keepLetters?.has(keyOf(p)));
 
           if (orthogonal.length > 0) {
           const target = orthogonal[Math.floor(rng() * orthogonal.length)];
